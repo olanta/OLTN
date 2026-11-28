@@ -59,6 +59,148 @@ async function resolveAccount(client: RestClient, handle: string): Promise<Accou
   });
 }
 
+type AccountFinder = (handle: string) => Promise<Account | null>;
+
+interface ImportContext {
+  client: RestClient;
+  backup: Backup;
+  summary: ImportSummary;
+  find: AccountFinder;
+  onProgress?: ImportOptions["onProgress"];
+  cancelled: () => boolean;
+}
+
+function report(ctx: ImportContext, phase: ImportPhase, done: number, total: number): void {
+  ctx.onProgress?.({ phase, done, total });
+}
+
+async function importFollowing(ctx: ImportContext): Promise<boolean> {
+  const { backup, client, summary, find } = ctx;
+  for (const [index, handle] of backup.following.entries()) {
+    if (ctx.cancelled()) return false;
+    const account = await find(handle);
+    if (!account) {
+      summary.skipped++;
+    } else {
+      const followed = await attempt(() => client.v1.accounts.$select(account.id).follow());
+      if (followed) summary.followed++;
+      else summary.skipped++;
+    }
+    report(ctx, "following", index + 1, backup.following.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
+async function listAccountIds(
+  ctx: ImportContext,
+  handles: readonly string[],
+): Promise<string[] | null> {
+  const ids: string[] = [];
+  for (const handle of handles) {
+    if (ctx.cancelled()) return null;
+    const account = await ctx.find(handle);
+    if (account) ids.push(account.id);
+    else ctx.summary.skipped++;
+    await sleep(STEP_DELAY);
+  }
+  return ids;
+}
+
+async function importList(ctx: ImportContext, list: Backup["lists"][number]): Promise<boolean> {
+  const created = await attempt(() => ctx.client.v1.lists.create({ title: list.title }));
+  if (!created) {
+    ctx.summary.skipped++;
+    return true;
+  }
+  const ids = await listAccountIds(ctx, list.accounts);
+  if (!ids) return false;
+  const added = ids.length
+    ? await attempt(() =>
+        ctx.client.v1.lists.$select(created.id).accounts.create({ accountIds: ids }),
+      )
+    : true;
+  if (added) ctx.summary.lists++;
+  else ctx.summary.skipped += ids.length;
+  return true;
+}
+
+async function importLists(ctx: ImportContext): Promise<boolean> {
+  const { backup } = ctx;
+  for (const [index, list] of backup.lists.entries()) {
+    if (ctx.cancelled()) return false;
+    if (!(await importList(ctx, list))) return false;
+    report(ctx, "lists", index + 1, backup.lists.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
+async function importFilters(ctx: ImportContext): Promise<boolean> {
+  const { backup, client, summary } = ctx;
+  for (const [index, filter] of backup.filters.entries()) {
+    if (ctx.cancelled()) return false;
+    const created = await attempt(() =>
+      client.v2.filters.create({
+        title: filter.title,
+        context: filter.context.length ? filter.context : ["home"],
+        filterAction: filter.action,
+        keywordsAttributes: filter.keywords.length ? filter.keywords : null,
+      }),
+    );
+    if (created) summary.filters++;
+    else summary.skipped++;
+    report(ctx, "filters", index + 1, backup.filters.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
+async function importMutes(ctx: ImportContext): Promise<boolean> {
+  const { backup, client, summary, find } = ctx;
+  for (const [index, handle] of backup.mutes.entries()) {
+    if (ctx.cancelled()) return false;
+    const account = await find(handle);
+    const muted = account
+      ? await attempt(() => client.v1.accounts.$select(account.id).mute())
+      : null;
+    if (muted) summary.mutes++;
+    else summary.skipped++;
+    report(ctx, "mutes", index + 1, backup.mutes.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
+async function importBlocks(ctx: ImportContext): Promise<boolean> {
+  const { backup, client, summary, find } = ctx;
+  for (const [index, handle] of backup.blocks.entries()) {
+    if (ctx.cancelled()) return false;
+    const account = await find(handle);
+    const blocked = account
+      ? await attempt(() => client.v1.accounts.$select(account.id).block())
+      : null;
+    if (blocked) summary.blocks++;
+    else summary.skipped++;
+    report(ctx, "blocks", index + 1, backup.blocks.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
+async function importDomains(ctx: ImportContext): Promise<boolean> {
+  const { backup, client, summary } = ctx;
+  for (const [index, domain] of backup.domainBlocks.entries()) {
+    if (ctx.cancelled()) return false;
+    const blocked = await attempt(() => client.v1.domainBlocks.create({ domain }));
+    if (blocked === null) summary.skipped++;
+    else summary.domains++;
+    report(ctx, "domains", index + 1, backup.domainBlocks.length);
+    await sleep(STEP_DELAY);
+  }
+  return true;
+}
+
 /** Recreates the portable account data from an OLTN backup on the current instance. */
 export async function importAccountData(
   client: RestClient,
@@ -76,103 +218,32 @@ export async function importAccountData(
     skipped: 0,
   };
   const resolved = new Map<string, Account>();
-  const cancelled = (): boolean => isCancelled?.() === true;
-
-  const find = async (handle: string): Promise<Account | null> => {
+  const find: AccountFinder = async (handle) => {
     const cached = resolved.get(handle);
     if (cached) return cached;
     const account = await resolveAccount(client, handle);
     if (account) resolved.set(handle, account);
     return account;
   };
+  const ctx: ImportContext = {
+    client,
+    backup,
+    summary,
+    find,
+    onProgress,
+    cancelled: () => isCancelled?.() === true,
+  };
 
-  for (const [index, handle] of backup.following.entries()) {
-    if (cancelled()) return summary;
-    const account = await find(handle);
-    if (!account) {
-      summary.skipped++;
-    } else {
-      const followed = await attempt(() => client.v1.accounts.$select(account.id).follow());
-      if (followed) summary.followed++;
-      else summary.skipped++;
-    }
-    onProgress?.({ phase: "following", done: index + 1, total: backup.following.length });
-    await sleep(STEP_DELAY);
+  const phases = [
+    importFollowing,
+    importLists,
+    importFilters,
+    importMutes,
+    importBlocks,
+    importDomains,
+  ];
+  for (const phase of phases) {
+    if (!(await phase(ctx))) return summary;
   }
-
-  for (const [index, list] of backup.lists.entries()) {
-    if (cancelled()) return summary;
-    const created = await attempt(() => client.v1.lists.create({ title: list.title }));
-    if (!created) {
-      summary.skipped++;
-    } else {
-      const ids: string[] = [];
-      for (const handle of list.accounts) {
-        const account = await find(handle);
-        if (account) ids.push(account.id);
-        else summary.skipped++;
-        await sleep(STEP_DELAY);
-      }
-      const added = ids.length
-        ? await attempt(() =>
-            client.v1.lists.$select(created.id).accounts.create({ accountIds: ids }),
-          )
-        : true;
-      if (added) summary.lists++;
-      else summary.skipped += ids.length;
-    }
-    onProgress?.({ phase: "lists", done: index + 1, total: backup.lists.length });
-    await sleep(STEP_DELAY);
-  }
-
-  for (const [index, filter] of backup.filters.entries()) {
-    if (cancelled()) return summary;
-    const created = await attempt(() =>
-      client.v2.filters.create({
-        title: filter.title,
-        context: filter.context.length ? filter.context : ["home"],
-        filterAction: filter.action,
-        keywordsAttributes: filter.keywords.length ? filter.keywords : null,
-      }),
-    );
-    if (created) summary.filters++;
-    else summary.skipped++;
-    onProgress?.({ phase: "filters", done: index + 1, total: backup.filters.length });
-    await sleep(STEP_DELAY);
-  }
-
-  for (const [index, handle] of backup.mutes.entries()) {
-    if (cancelled()) return summary;
-    const account = await find(handle);
-    const muted = account
-      ? await attempt(() => client.v1.accounts.$select(account.id).mute())
-      : null;
-    if (muted) summary.mutes++;
-    else summary.skipped++;
-    onProgress?.({ phase: "mutes", done: index + 1, total: backup.mutes.length });
-    await sleep(STEP_DELAY);
-  }
-
-  for (const [index, handle] of backup.blocks.entries()) {
-    if (cancelled()) return summary;
-    const account = await find(handle);
-    const blocked = account
-      ? await attempt(() => client.v1.accounts.$select(account.id).block())
-      : null;
-    if (blocked) summary.blocks++;
-    else summary.skipped++;
-    onProgress?.({ phase: "blocks", done: index + 1, total: backup.blocks.length });
-    await sleep(STEP_DELAY);
-  }
-
-  for (const [index, domain] of backup.domainBlocks.entries()) {
-    if (cancelled()) return summary;
-    const blocked = await attempt(() => client.v1.domainBlocks.create({ domain }));
-    if (blocked === null) summary.skipped++;
-    else summary.domains++;
-    onProgress?.({ phase: "domains", done: index + 1, total: backup.domainBlocks.length });
-    await sleep(STEP_DELAY);
-  }
-
   return summary;
 }

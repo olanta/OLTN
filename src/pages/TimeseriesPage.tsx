@@ -1,7 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { useSnapshot } from "valtio";
-import type { Status } from "../api/types";
+import type { RestClient, Status } from "../api/types";
 import { Avatar } from "../components/ui/Avatar";
 import { Icon } from "../components/ui/Icon";
 import { PageShell } from "../components/ui/PageShell";
@@ -25,10 +25,209 @@ import { saveTimeseriesLastAt } from "../state/boot";
 import { accountNS, currentAccount, putStatuses, statusKey, store, toast } from "../state/store";
 import "./timeseries.css";
 
+function appendUniqueStatuses(
+  batch: readonly Status[],
+  seen: Set<string>,
+  collected: Status[],
+): void {
+  for (const status of batch) {
+    const key = statusKey(status);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    collected.push(status);
+  }
+}
+
+function timeseriesLimitReached(collected: readonly Status[], page: number): boolean {
+  return collected.length >= MAX_POSTS || page === MAX_PAGES - 1;
+}
+
+async function loadTimeseries(
+  client: RestClient,
+  instance: string,
+  cutoff: number | null,
+  onProgress: (count: number) => void,
+  isCancelled: () => boolean,
+): Promise<{ posts: Status[]; limited: boolean }> {
+  const collected: Status[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let limited = false;
+
+  for (let page = 0; page < MAX_PAGES && collected.length < MAX_POSTS; page++) {
+    const batch = await client.v1.timelines.home.list({ limit: FETCH_LIMIT, maxId: cursor });
+    if (isCancelled() || !batch.length) break;
+    putStatuses(batch, instance);
+    appendUniqueStatuses(batch, seen, collected);
+    onProgress(collected.length);
+    const oldest = Date.parse(batch[batch.length - 1].createdAt);
+    cursor = batch[batch.length - 1].id;
+    if (batch.length < FETCH_LIMIT) break;
+    if (cutoff !== null && oldest < cutoff) break;
+    if (timeseriesLimitReached(collected, page)) {
+      limited = true;
+      break;
+    }
+  }
+
+  return {
+    posts:
+      cutoff === null
+        ? collected
+        : collected.filter((status) => Date.parse(status.createdAt) >= cutoff),
+    limited,
+  };
+}
+
 const MAX_RANGE = 13;
 const FETCH_LIMIT = 20;
 const MAX_PAGES = 40;
 const MAX_POSTS = 800;
+
+function TimeseriesLinks({
+  links,
+}: {
+  links: ReturnType<typeof topTimeseriesLinks>;
+}): JSX.Element | null {
+  if (!links.length) return null;
+  return (
+    <section class="timeseries-links-section">
+      <h2 class="timeseries-section-title">{t.timeseriesTopLinks}</h2>
+      <div class="timeseries-links">
+        {links.map((link) => (
+          <a
+            key={link.url}
+            class="timeseries-link"
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {link.image && <img src={link.image} alt="" loading="lazy" />}
+            <span class="timeseries-link-body">
+              {link.provider && <span class="timeseries-link-provider">{link.provider}</span>}
+              <span class="timeseries-link-title">{link.title}</span>
+              <span class="timeseries-link-meta">
+                {link.count} {t.timeseriesShares}
+              </span>
+            </span>
+          </a>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function TimeseriesAuthors({
+  authors,
+  author,
+  setAuthor,
+}: {
+  authors: ReturnType<typeof timeseriesAuthors>;
+  author: string | null;
+  setAuthor: (update: (current: string | null) => string | null) => void;
+}): JSX.Element | null {
+  if (authors.length <= 1) return null;
+  return (
+    <div class="timeseries-authors" role="group" aria-label={t.timeseriesAuthors}>
+      <span class="timeseries-filter-label">{t.timeseriesAuthors}</span>
+      <div class="timeseries-author-list">
+        {authors.slice(0, 12).map((entry) => (
+          <button
+            key={entry.account.id}
+            type="button"
+            class={`timeseries-author ${author === entry.account.id ? "active" : ""}`}
+            aria-pressed={author === entry.account.id}
+            title={`@${entry.account.acct}`}
+            onClick={() =>
+              setAuthor((current) => (current === entry.account.id ? null : entry.account.id))
+            }
+          >
+            <Avatar
+              src={entry.account.avatarStatic || entry.account.avatar}
+              name={entry.account.displayName || entry.account.username}
+              size={26}
+            />
+            <span class="timeseries-author-name">
+              {entry.account.displayName || entry.account.username}
+            </span>
+            <span class="timeseries-count">{entry.count}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TimeseriesRangeControl({
+  rangeDraft,
+  setRangeDraft,
+  rangeLabel,
+  lastAt,
+  untilLast,
+  setUntilLast,
+}: {
+  rangeDraft: number;
+  setRangeDraft: (value: number) => void;
+  rangeLabel: (value: number) => string;
+  lastAt: number | undefined;
+  untilLast: boolean;
+  setUntilLast: (value: boolean) => void;
+}): JSX.Element {
+  return (
+    <div class="timeseries-range-control">
+      <div class="timeseries-range-head">
+        <span class="timeseries-filter-label">{t.timeseriesRange}</span>
+        <strong>{rangeLabel(rangeDraft)}</strong>
+      </div>
+      <input
+        class="timeseries-slider"
+        type="range"
+        min={1}
+        max={MAX_RANGE}
+        step={1}
+        value={rangeDraft}
+        aria-label={t.timeseriesRange}
+        aria-valuetext={rangeLabel(rangeDraft)}
+        onInput={(e) => setRangeDraft(Number((e.currentTarget as HTMLInputElement).value))}
+      />
+      <div class="timeseries-slider-ticks" aria-hidden>
+        <span>1h</span>
+        <span>12h</span>
+        <span>12h+</span>
+      </div>
+      {rangeDraft >= MAX_RANGE && lastAt && (
+        <label class="timeseries-until-last">
+          <input
+            type="checkbox"
+            checked={untilLast}
+            onChange={(e) => setUntilLast((e.currentTarget as HTMLInputElement).checked)}
+          />
+          {t.timeseriesUntilLast} ({fullDate(lastAt)})
+        </label>
+      )}
+    </div>
+  );
+}
+
+function TimeseriesSeen({
+  lastAt,
+  onMarkSeen,
+}: {
+  lastAt: number | undefined;
+  onMarkSeen: () => void;
+}): JSX.Element {
+  return (
+    <div class="timeseries-seen">
+      <span class="muted">
+        {lastAt ? `${t.timeseriesLast}: ${fullDate(lastAt)}` : t.timeseriesNoLast}
+      </span>
+      <button type="button" class="btn ghost" onClick={onMarkSeen}>
+        <Icon name="check-line" size={15} />
+        {t.timeseriesMarkSeen}
+      </button>
+    </div>
+  );
+}
 
 /** Compact review of the Home timeline over a chosen time window. */
 export function TimeseriesPage(): JSX.Element {
@@ -72,42 +271,18 @@ export function TimeseriesPage(): JSX.Element {
     setAuthor(null);
     void (async () => {
       try {
-        const client = clientFor(account.instance).client;
-        const collected: Status[] = [];
-        const seen = new Set<string>();
-        let cursor: string | undefined;
-        let stoppedByLimit = false;
-        for (let page = 0; page < MAX_PAGES && collected.length < MAX_POSTS; page++) {
-          const batch = await client.v1.timelines.home.list({
-            limit: FETCH_LIMIT,
-            maxId: cursor,
-          });
-          if (cancelled) return;
-          if (!batch.length) break;
-          putStatuses(batch, account.instance);
-          for (const status of batch) {
-            const key = statusKey(status);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            collected.push(status);
-          }
-          setProgress(collected.length);
-          const oldest = Date.parse(batch[batch.length - 1].createdAt);
-          cursor = batch[batch.length - 1].id;
-          if (batch.length < FETCH_LIMIT) break;
-          if (cutoff !== null && oldest < cutoff) break;
-          if (collected.length >= MAX_POSTS || page === MAX_PAGES - 1) {
-            stoppedByLimit = true;
-            break;
-          }
-        }
-        if (cancelled) return;
-        setPosts(
-          cutoff === null
-            ? collected
-            : collected.filter((status) => Date.parse(status.createdAt) >= cutoff),
+        const result = await loadTimeseries(
+          clientFor(account.instance).client,
+          account.instance,
+          cutoff,
+          (count) => {
+            if (!cancelled) setProgress(count);
+          },
+          () => cancelled,
         );
-        setLimited(stoppedByLimit);
+        if (cancelled) return;
+        setPosts(result.posts);
+        setLimited(result.limited);
       } catch (err) {
         console.warn("[oltn] timeseries failed", err);
         if (!cancelled) {
@@ -196,48 +371,16 @@ export function TimeseriesPage(): JSX.Element {
       }
     >
       <div class="timeseries">
-        <div class="timeseries-range-control">
-          <div class="timeseries-range-head">
-            <span class="timeseries-filter-label">{t.timeseriesRange}</span>
-            <strong>{rangeLabel(rangeDraft)}</strong>
-          </div>
-          <input
-            class="timeseries-slider"
-            type="range"
-            min={1}
-            max={MAX_RANGE}
-            step={1}
-            value={rangeDraft}
-            aria-label={t.timeseriesRange}
-            aria-valuetext={rangeLabel(rangeDraft)}
-            onInput={(e) => setRangeDraft(Number((e.currentTarget as HTMLInputElement).value))}
-          />
-          <div class="timeseries-slider-ticks" aria-hidden>
-            <span>1h</span>
-            <span>12h</span>
-            <span>12h+</span>
-          </div>
-          {rangeDraft >= MAX_RANGE && lastAt && (
-            <label class="timeseries-until-last">
-              <input
-                type="checkbox"
-                checked={untilLast}
-                onChange={(e) => setUntilLast((e.currentTarget as HTMLInputElement).checked)}
-              />
-              {t.timeseriesUntilLast} ({fullDate(lastAt)})
-            </label>
-          )}
-        </div>
+        <TimeseriesRangeControl
+          rangeDraft={rangeDraft}
+          setRangeDraft={setRangeDraft}
+          rangeLabel={rangeLabel}
+          lastAt={lastAt}
+          untilLast={untilLast}
+          setUntilLast={setUntilLast}
+        />
 
-        <div class="timeseries-seen">
-          <span class="muted">
-            {lastAt ? `${t.timeseriesLast}: ${fullDate(lastAt)}` : t.timeseriesNoLast}
-          </span>
-          <button type="button" class="btn ghost" onClick={markSeen}>
-            <Icon name="check-line" size={15} />
-            {t.timeseriesMarkSeen}
-          </button>
-        </div>
+        <TimeseriesSeen lastAt={lastAt} onMarkSeen={markSeen} />
 
         {loading ? (
           <TimeseriesLoading progress={progress} />
@@ -258,33 +401,7 @@ export function TimeseriesPage(): JSX.Element {
           </div>
         ) : (
           <>
-            {links.length > 0 && (
-              <section class="timeseries-links-section">
-                <h2 class="timeseries-section-title">{t.timeseriesTopLinks}</h2>
-                <div class="timeseries-links">
-                  {links.map((link) => (
-                    <a
-                      key={link.url}
-                      class="timeseries-link"
-                      href={link.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {link.image && <img src={link.image} alt="" loading="lazy" />}
-                      <span class="timeseries-link-body">
-                        {link.provider && (
-                          <span class="timeseries-link-provider">{link.provider}</span>
-                        )}
-                        <span class="timeseries-link-title">{link.title}</span>
-                        <span class="timeseries-link-meta">
-                          {link.count} {t.timeseriesShares}
-                        </span>
-                      </span>
-                    </a>
-                  ))}
-                </div>
-              </section>
-            )}
+            <TimeseriesLinks links={links} />
 
             <div class="timeseries-filters" role="group" aria-label={t.filters}>
               {filters.map((filter) => (
@@ -301,37 +418,7 @@ export function TimeseriesPage(): JSX.Element {
               ))}
             </div>
 
-            {authors.length > 1 && (
-              <div class="timeseries-authors" role="group" aria-label={t.timeseriesAuthors}>
-                <span class="timeseries-filter-label">{t.timeseriesAuthors}</span>
-                <div class="timeseries-author-list">
-                  {authors.slice(0, 12).map((entry) => (
-                    <button
-                      key={entry.account.id}
-                      type="button"
-                      class={`timeseries-author ${author === entry.account.id ? "active" : ""}`}
-                      aria-pressed={author === entry.account.id}
-                      title={`@${entry.account.acct}`}
-                      onClick={() =>
-                        setAuthor((current) =>
-                          current === entry.account.id ? null : entry.account.id,
-                        )
-                      }
-                    >
-                      <Avatar
-                        src={entry.account.avatarStatic || entry.account.avatar}
-                        name={entry.account.displayName || entry.account.username}
-                        size={26}
-                      />
-                      <span class="timeseries-author-name">
-                        {entry.account.displayName || entry.account.username}
-                      </span>
-                      <span class="timeseries-count">{entry.count}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <TimeseriesAuthors authors={authors} author={author} setAuthor={setAuthor} />
 
             <div class="timeseries-sort">
               <label class="timeseries-filter-label" for="timeseries-sort">
@@ -401,6 +488,58 @@ function TimeseriesLoading({ progress }: { progress: number }): JSX.Element {
   );
 }
 
+function TimeseriesMedia({
+  target,
+  media,
+}: {
+  target: Status;
+  media: readonly Status["mediaAttachments"][number][];
+}): JSX.Element | null {
+  const hidden = target.sensitive || !!target.spoilerText;
+  if (hidden && target.mediaAttachments.length > 0) {
+    return (
+      <span class="timeseries-media-hidden">
+        <Icon name="eye-close-line" size={12} />
+        {t.media} ({target.mediaAttachments.length})
+      </span>
+    );
+  }
+  if (!media.length) return null;
+  return (
+    <div class="timeseries-media">
+      {media.slice(0, 3).map((attachment) => (
+        <img
+          key={attachment.id}
+          src={attachment.previewUrl ?? attachment.url ?? ""}
+          alt={attachment.description || t.media}
+          loading="lazy"
+          decoding="async"
+        />
+      ))}
+      {media.length > 3 && <span class="timeseries-media-more">+{media.length - 3}</span>}
+    </div>
+  );
+}
+
+function TimeseriesStats({ target }: { target: Status }): JSX.Element {
+  return (
+    <div class="timeseries-stats">
+      {target.repliesCount > 0 && (
+        <Stat icon="message-1-line" value={target.repliesCount} label={t.replies} />
+      )}
+      {target.favouritesCount > 0 && (
+        <Stat icon="heart-line" value={target.favouritesCount} label={t.favourite} />
+      )}
+      {target.reblogsCount > 0 && (
+        <Stat icon="repeat-line" value={target.reblogsCount} label={t.boost} />
+      )}
+      {target.quotesCount > 0 && (
+        <Stat icon="quote-left-line" value={target.quotesCount} label={t.timeseriesQuotes} />
+      )}
+    </div>
+  );
+}
+
 function TimeseriesRow({
   item,
   instance,
@@ -415,7 +554,6 @@ function TimeseriesRow({
   const media = target.mediaAttachments.filter(
     (attachment) => attachment.type === "image" || attachment.type === "gifv",
   );
-  const hiddenMedia = target.sensitive || !!target.spoilerText;
   const description = author.displayName || author.username;
 
   return (
@@ -486,27 +624,7 @@ function TimeseriesRow({
             <Content html={target.content} emojis={target.emojis} class="timeseries-content" />
           )}
 
-          {hiddenMedia && target.mediaAttachments.length > 0 ? (
-            <span class="timeseries-media-hidden">
-              <Icon name="eye-close-line" size={12} />
-              {t.media} ({target.mediaAttachments.length})
-            </span>
-          ) : (
-            media.length > 0 && (
-              <div class="timeseries-media">
-                {media.slice(0, 3).map((attachment) => (
-                  <img
-                    key={attachment.id}
-                    src={attachment.previewUrl ?? attachment.url ?? ""}
-                    alt={attachment.description || t.media}
-                    loading="lazy"
-                    decoding="async"
-                  />
-                ))}
-                {media.length > 3 && <span class="timeseries-media-more">+{media.length - 3}</span>}
-              </div>
-            )
-          )}
+          <TimeseriesMedia target={target} media={media} />
 
           {target.poll && (
             <span class="timeseries-tag">
@@ -515,20 +633,7 @@ function TimeseriesRow({
             </span>
           )}
 
-          <div class="timeseries-stats">
-            {target.repliesCount > 0 && (
-              <Stat icon="message-1-line" value={target.repliesCount} label={t.replies} />
-            )}
-            {target.favouritesCount > 0 && (
-              <Stat icon="heart-line" value={target.favouritesCount} label={t.favourite} />
-            )}
-            {target.reblogsCount > 0 && (
-              <Stat icon="repeat-line" value={target.reblogsCount} label={t.boost} />
-            )}
-            {target.quotesCount > 0 && (
-              <Stat icon="quote-left-line" value={target.quotesCount} label={t.timeseriesQuotes} />
-            )}
-          </div>
+          <TimeseriesStats target={target} />
         </div>
       </div>
     </article>

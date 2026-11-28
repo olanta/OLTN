@@ -162,12 +162,14 @@ function mentionForLink(
 }
 
 /** Converts a status HTML into editable text (used when editing a post). */
-export function htmlToPlainText(html: string, mentions: readonly PlainTextMention[] = []): string {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const body = doc.body;
-  for (const a of [...body.querySelectorAll("a")]) {
-    const rawHref = a.getAttribute("href") ?? "";
-    const original = a.textContent ?? "";
+function replacePlainTextLinks(
+  doc: Document,
+  body: HTMLElement,
+  mentions: readonly PlainTextMention[],
+): void {
+  for (const anchor of [...body.querySelectorAll("a")]) {
+    const rawHref = anchor.getAttribute("href") ?? "";
+    const original = anchor.textContent ?? "";
     const mention = mentionForLink(rawHref, original, mentions);
     const text = mention ? `@${mention.acct}` : original;
     const isAbsolute = /^https?:\/\//.test(rawHref);
@@ -177,14 +179,25 @@ export function htmlToPlainText(html: string, mentions: readonly PlainTextMentio
       text.includes(rawHref) ||
       text.startsWith("#") ||
       text.startsWith("@");
-    a.replaceWith(doc.createTextNode(redundant ? text : `${text} ${rawHref}`));
+    anchor.replaceWith(doc.createTextNode(redundant ? text : `${text} ${rawHref}`));
   }
+}
+
+function replacePlainTextBreaks(doc: Document, body: HTMLElement): void {
   for (const br of [...body.querySelectorAll("br")]) br.replaceWith("\n");
   for (const block of [
     ...body.querySelectorAll("p, div, li, blockquote, h1, h2, h3, h4, h5, h6"),
   ]) {
     block.replaceWith(doc.createTextNode(`\n\n${block.textContent ?? ""}`));
   }
+}
+
+/** Converts a status HTML into editable text (used when editing a post). */
+export function htmlToPlainText(html: string, mentions: readonly PlainTextMention[] = []): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const body = doc.body;
+  replacePlainTextLinks(doc, body, mentions);
+  replacePlainTextBreaks(doc, body);
   return (body.textContent ?? "")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]+\n/g, "\n")

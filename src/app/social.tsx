@@ -11,7 +11,7 @@ import { Timeline } from "../components/feed/Timeline";
 import { Avatar } from "../components/ui/Avatar";
 import { Icon } from "../components/ui/Icon";
 import { PageShell } from "../components/ui/PageShell";
-import { currentAccount, setCompose, store } from "../state/store";
+import { currentAccount, setCompose, store, type StreamState } from "../state/store";
 import { useAppState } from "../state/hooks";
 
 /** Left navigation for the social (single-feed) desktop layout. */
@@ -106,6 +106,37 @@ export function SocialNav(): JSX.Element {
   );
 }
 
+function streamLabel(stream: StreamState): string {
+  if (stream === "on") return t.streamingOn;
+  if (stream === "connecting") return t.streamingConnecting;
+  return t.streamingOff;
+}
+
+function homeKind(tab: HomeTab): { type: "home" } | { type: "public"; local?: boolean } {
+  if (tab === "local") return { type: "public", local: true };
+  if (tab === "federated") return { type: "public" };
+  return { type: "home" };
+}
+
+function SocialHomeFeed({
+  tab,
+  instance,
+}: {
+  tab: HomeTab;
+  instance: string | undefined;
+}): JSX.Element {
+  return (
+    <Timeline
+      key={tab}
+      kind={homeKind(tab)}
+      instance={instance}
+      listenQueue={tab === "home"}
+      emptyTitle={tab === "home" ? t.emptyHome : t.empty}
+      emptyHint={tab === "home" ? t.emptyHomeHint : undefined}
+    />
+  );
+}
+
 type HomeTab = "home" | "local" | "federated";
 
 /** Single center feed with tabs and an inline compose prompt. */
@@ -114,18 +145,7 @@ export function SocialHome(): JSX.Element {
   const snap = useSnapshot(store);
   const stream = snap.stream;
   const [tab, setTab] = useState<HomeTab>("home");
-  const streamLabel =
-    stream === "on"
-      ? t.streamingOn
-      : stream === "connecting"
-        ? t.streamingConnecting
-        : t.streamingOff;
-  const kind =
-    tab === "local"
-      ? ({ type: "public", local: true } as const)
-      : tab === "federated"
-        ? ({ type: "public" } as const)
-        : ({ type: "home" } as const);
+  const streamText = streamLabel(stream);
   const tabs: [HomeTab, string][] = [
     ["home", t.home],
     ["local", t.local],
@@ -140,9 +160,9 @@ export function SocialHome(): JSX.Element {
           <span
             class={`stream-dot ${stream === "on" ? "on" : ""}`}
             aria-hidden="true"
-            title={streamLabel}
+            title={streamText}
           />
-          <span class="sr-only">{streamLabel}</span>
+          <span class="sr-only">{streamText}</span>
         </>
       }
     >
@@ -168,14 +188,7 @@ export function SocialHome(): JSX.Element {
             )}
             <span>{t.socialComposePrompt}</span>
           </button>
-          <Timeline
-            key={tab}
-            kind={kind}
-            instance={account?.instance}
-            listenQueue={tab === "home"}
-            emptyTitle={tab === "home" ? t.emptyHome : t.empty}
-            emptyHint={tab === "home" ? t.emptyHomeHint : undefined}
-          />
+          <SocialHomeFeed tab={tab} instance={account?.instance} />
         </>
       )}
     </PageShell>

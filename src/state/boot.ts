@@ -33,6 +33,7 @@ import {
   cleanupPolicyWidened,
   normalizeCleanupPolicy,
   runCleanup,
+  type CleanupResult,
 } from "../lib/cleanup";
 import { clampWidth } from "../lib/layout";
 import { updatePanelColor, type PanelColor } from "../lib/panel-colors";
@@ -226,6 +227,67 @@ function scheduleCleanup(account: AccountMeta, delay: number): void {
   );
 }
 
+function cleanupHasPending(prefs?: AccountPrefs, persisted?: AccountPrefs): boolean {
+  return (
+    !!prefs?.cleanupCursor ||
+    !!prefs?.cleanupResumePending ||
+    !!persisted?.cleanupCursor ||
+    !!persisted?.cleanupResumePending
+  );
+}
+
+function cleanupCooldown(prefs?: AccountPrefs, persisted?: AccountPrefs): number {
+  return Math.max(prefs?.cleanupRateLimitedUntil ?? 0, persisted?.cleanupRateLimitedUntil ?? 0);
+}
+
+function cleanupLastRun(prefs?: AccountPrefs, persisted?: AccountPrefs): number {
+  return prefs?.cleanupLastRun ?? persisted?.cleanupLastRun ?? 0;
+}
+
+function scheduleIfNotDue(
+  account: AccountMeta,
+  policy: CleanupPolicy,
+  prefs: AccountPrefs | undefined,
+  persisted: AccountPrefs | undefined,
+  dueOnly: boolean,
+  cooldown: number,
+): boolean {
+  if (!dueOnly || cleanupHasPending(prefs, persisted) || cleanupCooldownActive(cooldown)) {
+    return false;
+  }
+  if (cleanupDue(policy, cleanupLastRun(prefs, persisted))) return false;
+  scheduleCleanup(account, cleanupLastRun(prefs, persisted) + CLEANUP_INTERVAL_MS - Date.now());
+  return true;
+}
+
+function reportCleanupRun(
+  account: AccountMeta,
+  result: CleanupResult,
+  at: number,
+  until: number,
+): void {
+  saveCleanupRunFor(
+    account,
+    at,
+    until,
+    result.cursor,
+    result.inspectedThrough,
+    !!(result.cursor || result.rateLimited),
+  );
+  if (result.deleted > 0) store.ui.feedsRevision += 1;
+  if (result.rateLimited) {
+    toast(t.cleanupRateLimited, "error");
+  } else if (result.deleted > 0) {
+    const wait = result.cursor ? ` ${t.cleanupBatchWait}` : "";
+    toast(`${t.cleanupDeletedPosts}: ${result.deleted}${wait}`, "ok");
+  }
+  if (result.cursor || result.rateLimited) {
+    scheduleCleanup(account, until > at ? until - at + 1000 : CLEANUP_SCAN_RETRY_MS);
+  } else {
+    scheduleCleanup(account, CLEANUP_INTERVAL_MS);
+  }
+}
+
 async function runCleanupBatch(account: AccountMeta, dueOnly: boolean): Promise<void> {
   if (cleanupInFlight.has(account.id)) return;
   clearCleanupTimer();
@@ -234,26 +296,8 @@ async function runCleanupBatch(account: AccountMeta, dueOnly: boolean): Promise<
   const policy = normalizeCleanupPolicy(prefs?.cleanup ?? persisted?.cleanup);
   if (!policy.enabled) return;
 
-  const hasPending =
-    !!prefs?.cleanupCursor ||
-    !!prefs?.cleanupResumePending ||
-    !!persisted?.cleanupCursor ||
-    !!persisted?.cleanupResumePending;
-  const cooldown = Math.max(
-    prefs?.cleanupRateLimitedUntil ?? 0,
-    persisted?.cleanupRateLimitedUntil ?? 0,
-  );
-  if (dueOnly && !hasPending && !cleanupCooldownActive(cooldown)) {
-    if (!cleanupDue(policy, prefs?.cleanupLastRun ?? persisted?.cleanupLastRun)) {
-      scheduleCleanup(
-        account,
-        (prefs?.cleanupLastRun ?? persisted?.cleanupLastRun ?? 0) +
-          CLEANUP_INTERVAL_MS -
-          Date.now(),
-      );
-      return;
-    }
-  }
+  const cooldown = cleanupCooldown(prefs, persisted);
+  if (scheduleIfNotDue(account, policy, prefs, persisted, dueOnly, cooldown)) return;
   if (cleanupCooldownActive(cooldown)) {
     scheduleCleanup(account, cooldown - Date.now() + 1000);
     return;
@@ -278,27 +322,7 @@ async function runCleanupBatch(account: AccountMeta, dueOnly: boolean): Promise<
       onDeleted: (status) => removeStatusById(account.instance, status.id),
     });
     const at = Date.now();
-    const until = cleanupCooldownUntil(result, at);
-    saveCleanupRunFor(
-      account,
-      at,
-      until,
-      result.cursor,
-      result.inspectedThrough,
-      !!(result.cursor || result.rateLimited),
-    );
-    if (result.deleted > 0) store.ui.feedsRevision += 1;
-    if (result.rateLimited) {
-      toast(t.cleanupRateLimited, "error");
-    } else if (result.deleted > 0) {
-      const wait = result.cursor ? ` · ${t.cleanupBatchWait}` : "";
-      toast(`${t.cleanupDeletedPosts}: ${result.deleted}${wait}`, "ok");
-    }
-    if (result.cursor || result.rateLimited) {
-      scheduleCleanup(account, until > at ? until - at + 1000 : CLEANUP_SCAN_RETRY_MS);
-    } else {
-      scheduleCleanup(account, CLEANUP_INTERVAL_MS);
-    }
+    reportCleanupRun(account, result, at, cleanupCooldownUntil(result, at));
   } catch (err) {
     console.warn("[oltn] automated cleanup failed", err);
     scheduleCleanup(account, CLEANUP_INTERVAL_MS);
@@ -572,71 +596,82 @@ function connectStream(account: AccountMeta, streamingApi: string | null): void 
 
 /* ---------- callback OAuth ---------- */
 
-async function handleOAuthCallback(code: string, state?: string): Promise<boolean> {
-  // Popup: forwards the code to the main window and closes.
-  if (window.opener && !window.opener.closed) {
-    try {
-      window.opener.postMessage({ type: "oltn-oauth", code, state }, location.origin);
-    } catch (err) {
-      console.warn("[oltn] oauth relay failed", err);
-    }
-    document.body.innerHTML = `<div style="display:grid;place-items:center;height:100vh;font-family:system-ui">${t.loginDone}</div>`;
-    window.setTimeout(() => window.close(), 400);
-    return true;
+function relayOAuthPopup(code: string, state?: string): boolean {
+  if (!window.opener || window.opener.closed) return false;
+  try {
+    window.opener.postMessage({ type: "oltn-oauth", code, state }, location.origin);
+  } catch (err) {
+    console.warn("[oltn] oauth relay failed", err);
   }
+  document.body.innerHTML = `<div style="display:grid;place-items:center;height:100vh;font-family:system-ui">${t.loginDone}</div>`;
+  window.setTimeout(() => window.close(), 400);
+  return true;
+}
 
+function pendingOAuth(state?: string): PendingAuth | null {
   const pending = sessionRead<PendingAuth | null>(PENDING_AUTH_KEY, null);
   sessionRemove(PENDING_AUTH_KEY);
-  if (!pending) return false;
+  if (!pending) return null;
   if (pending.state && state !== pending.state) {
     console.warn("[oltn] oauth state mismatch");
-    return false;
+    return null;
   }
-  try {
-    const { accessToken } = await exchangeCode({
-      instance: pending.instance,
-      clientId: pending.clientId,
-      clientSecret: pending.clientSecret,
-      code,
-      codeVerifier: pending.codeVerifier,
+  return pending;
+}
+
+async function finishOAuthExchange(pending: PendingAuth, code: string): Promise<boolean> {
+  const { accessToken } = await exchangeCode({
+    instance: pending.instance,
+    clientId: pending.clientId,
+    clientSecret: pending.clientSecret,
+    code,
+    codeVerifier: pending.codeVerifier,
+  });
+  const client = getRest(pending.instance, accessToken);
+  const me = await client.v1.accounts.verifyCredentials();
+  if (pending.reconnectAccountId && me.id !== pending.reconnectAccountId) {
+    throw new Error("oauth_account_mismatch");
+  }
+  const previous = pending.reconnectAccountId
+    ? store.accounts.find((item) => item.id === pending.reconnectAccountId)
+    : null;
+  const account: AccountMeta = {
+    id: me.id,
+    instance: pending.instance,
+    handle: me.acct.includes("@") ? me.acct : `${me.acct}@${pending.instance}`,
+    displayName: me.displayName || me.username,
+    avatar: me.avatar,
+    accessToken,
+    clientId: pending.clientId,
+    clientSecret: pending.clientSecret,
+    createdAt: previous?.createdAt ?? Date.now(),
+  };
+  addAccount(account);
+  await signIn(account);
+  if (store.auth !== "authenticated") return false;
+  if (previous && previous.accessToken !== accessToken) {
+    void revokeToken({
+      instance: previous.instance,
+      clientId: previous.clientId,
+      clientSecret: previous.clientSecret,
+      token: previous.accessToken,
     });
-    const client = getRest(pending.instance, accessToken);
-    const me = await client.v1.accounts.verifyCredentials();
-    if (pending.reconnectAccountId && me.id !== pending.reconnectAccountId) {
-      throw new Error("oauth_account_mismatch");
-    }
-    const previous = pending.reconnectAccountId
-      ? store.accounts.find((item) => item.id === pending.reconnectAccountId)
-      : null;
-    const account: AccountMeta = {
-      id: me.id,
-      instance: pending.instance,
-      handle: me.acct.includes("@") ? me.acct : `${me.acct}@${pending.instance}`,
-      displayName: me.displayName || me.username,
-      avatar: me.avatar,
-      accessToken,
-      clientId: pending.clientId,
-      clientSecret: pending.clientSecret,
-      createdAt: previous?.createdAt ?? Date.now(),
-    };
-    addAccount(account);
-    await signIn(account);
-    if (store.auth !== "authenticated") return false;
-    if (previous && previous.accessToken !== accessToken) {
-      void revokeToken({
-        instance: previous.instance,
-        clientId: previous.clientId,
-        clientSecret: previous.clientSecret,
-        token: previous.accessToken,
-      });
-    }
-    navigate(
-      pending.redirectAfter && !pending.redirectAfter.startsWith("/login")
-        ? pending.redirectAfter
-        : "/",
-      { replace: true },
-    );
-    return true;
+  }
+  navigate(
+    pending.redirectAfter && !pending.redirectAfter.startsWith("/login")
+      ? pending.redirectAfter
+      : "/",
+    { replace: true },
+  );
+  return true;
+}
+
+async function handleOAuthCallback(code: string, state?: string): Promise<boolean> {
+  if (relayOAuthPopup(code, state)) return true;
+  const pending = pendingOAuth(state);
+  if (!pending) return false;
+  try {
+    return await finishOAuthExchange(pending, code);
   } catch (err) {
     console.warn("[oltn] oauth exchange failed", err);
     return false;
@@ -645,14 +680,10 @@ async function handleOAuthCallback(code: string, state?: string): Promise<boolea
 
 /* ---------- boot ---------- */
 
-export async function boot(): Promise<void> {
-  migrateLegacyStorage();
-
-  // 1. persisted state
+function restoreBootState(): void {
   store.accounts = readJSON<AccountMeta[]>("accounts", []);
   store.currentAccountId = readJSON<string | null>("currentAccount", null);
-  const storedSettings = readJSON<Record<string, unknown>>("settings", {});
-  store.settings = sanitizeSettings(storedSettings);
+  store.settings = sanitizeSettings(readJSON<Record<string, unknown>>("settings", {}));
   const storedPrefs = readJSON<AppState["prefs"]>("prefs", {});
   for (const scope of Object.values(storedPrefs)) {
     if (!scope.columnWidths) continue;
@@ -662,41 +693,48 @@ export async function boot(): Promise<void> {
   }
   store.prefs = storedPrefs;
   applyAppearance();
+}
 
-  // 2. oauth callback (?code= may be in search or hash)
+function oauthParams(): { code: string; state?: string } | null {
   const search = new URLSearchParams(location.search);
   const hashQuery = new URLSearchParams(location.hash.split("?")[1] ?? "");
   const code = search.get("code") ?? hashQuery.get("code");
-  const oauthState = search.get("state") ?? hashQuery.get("state");
-  if (code) {
-    const handled = await handleOAuthCallback(code, oauthState ?? undefined);
-    if (handled && window.opener) {
-      store.booted = true;
-      return;
-    }
-    history.replaceState(null, "", location.pathname + location.hash);
-    if (handled) {
-      // The callback already initialized the account; do not sign in twice.
-      store.booted = true;
-      const { path } = parseHash();
-      const redirect = authRedirect(path, store.auth);
-      if (redirect) navigate(redirect, { replace: true });
-      return;
-    }
-  }
+  if (!code) return null;
+  return { code, state: search.get("state") ?? hashQuery.get("state") ?? undefined };
+}
 
-  // 3. session
-  const account = currentAccount() ?? store.accounts[0] ?? null;
-  if (account) {
-    await signIn(account);
-  } else {
-    store.auth = "anonymous";
+async function handleBootOAuth(code: string, state?: string): Promise<boolean> {
+  const handled = await handleOAuthCallback(code, state);
+  if (handled && window.opener) {
+    store.booted = true;
+    return true;
   }
-
+  history.replaceState(null, "", location.pathname + location.hash);
+  if (!handled) return false;
+  // The callback already initialized the account; do not sign in twice.
   store.booted = true;
-
-  // 4. route guard
   const { path } = parseHash();
   const redirect = authRedirect(path, store.auth);
   if (redirect) navigate(redirect, { replace: true });
+  return true;
+}
+
+function applyRouteGuard(): void {
+  const { path } = parseHash();
+  const redirect = authRedirect(path, store.auth);
+  if (redirect) navigate(redirect, { replace: true });
+}
+
+export async function boot(): Promise<void> {
+  migrateLegacyStorage();
+  restoreBootState();
+
+  const oauth = oauthParams();
+  if (oauth && (await handleBootOAuth(oauth.code, oauth.state))) return;
+
+  const account = currentAccount() ?? store.accounts[0] ?? null;
+  if (account) await signIn(account);
+  else store.auth = "anonymous";
+  store.booted = true;
+  applyRouteGuard();
 }

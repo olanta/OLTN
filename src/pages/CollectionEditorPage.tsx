@@ -79,6 +79,66 @@ function Notice({
   );
 }
 
+type EditorLoad =
+  | { status: "ready"; collection: CollectionWithAccounts | null; form: CollectionForm }
+  | { status: "forbidden" | "limit" };
+
+async function loadEditor(
+  instance: string,
+  editing: boolean,
+  id: string | undefined,
+  me: {
+    id: string;
+    role?: { collectionLimit?: number | null } | null;
+    source?: { language?: string | null } | null;
+  },
+): Promise<EditorLoad> {
+  const client = clientFor(instance).client;
+  if (editing && id) {
+    const data = await client.v1.collections.$select(id).fetch();
+    if (!data.collection.local || data.collection.accountId !== me.id) {
+      return { status: "forbidden" };
+    }
+    return { status: "ready", collection: data, form: formFromCollection(data) };
+  }
+  const limit = me.role?.collectionLimit ?? 0;
+  if (limit <= 0) return { status: "limit" };
+  const page = await client.v1.accounts.$select(me.id).collections.list({ limit: 100 });
+  if (!canCreateCollection(limit, page.collections.length)) return { status: "limit" };
+  return {
+    status: "ready",
+    collection: null,
+    form: { ...EMPTY_FORM, language: me.source?.language ?? "" },
+  };
+}
+
+function editorNotice(status: EditorStatus, error: unknown): { title: string; message: string } {
+  switch (status) {
+    case "unsupported":
+      return { title: t.collectionsUnavailable, message: t.collectionFormUnavailable };
+    case "forbidden":
+      return { title: t.collectionEditForbidden, message: t.collectionEditForbiddenHint };
+    case "limit":
+      return { title: t.collectionLimitReached, message: t.collectionLimitReachedHint };
+    default:
+      return {
+        title: httpStatusOf(error) === 404 ? t.collectionNotFound : t.collectionLoadError,
+        message: userMessageForError(error, t.collectionLoadError),
+      };
+  }
+}
+
+function languageChoices(selected: string, languages: readonly string[]): readonly string[] {
+  return selected && !languages.includes(selected) ? [selected, ...languages] : languages;
+}
+
+function formCanSave(status: EditorStatus, saving: boolean, form: CollectionForm): boolean {
+  const name = form.name.trim();
+  return (
+    status === "ready" && !saving && !!name && name.length <= 40 && form.description.length <= 100
+  );
+}
+
 export function CollectionEditorPage({ params }: Props): JSX.Element {
   const appState = useAppState();
   const account = currentAccount();
@@ -112,34 +172,13 @@ export function CollectionEditorPage({ params }: Props): JSX.Element {
     setLoadError(null);
     void (async () => {
       try {
-        const client = clientFor(instance).client;
-        if (editing && params.id) {
-          const data = await client.v1.collections.$select(params.id).fetch();
-          if (cancelled) return;
-          if (!data.collection.local || data.collection.accountId !== me.id) {
-            setStatus("forbidden");
-            return;
-          }
-          setCollection(data);
-          setForm(formFromCollection(data));
-          setStatus("ready");
-          return;
-        }
-
-        const limit = me.role?.collectionLimit ?? 0;
-        if (limit <= 0) {
-          setStatus("limit");
-          return;
-        }
-        const page = await client.v1.accounts.$select(me.id).collections.list({ limit: 100 });
+        const result = await loadEditor(instance, editing, params.id, me);
         if (cancelled) return;
-        if (!canCreateCollection(limit, page.collections.length)) {
-          setStatus("limit");
-          return;
+        if (result.status === "ready") {
+          setCollection(result.collection);
+          setForm(result.form);
         }
-        setCollection(null);
-        setForm({ ...EMPTY_FORM, language: me.source?.language ?? "" });
-        setStatus("ready");
+        setStatus(result.status);
       } catch (err) {
         console.warn("[oltn] collection editor load failed", err);
         if (cancelled) return;
@@ -166,9 +205,7 @@ export function CollectionEditorPage({ params }: Props): JSX.Element {
     setForm((prev) => ({ ...prev, [key]: value }));
   };
 
-  const name = form.name.trim();
-  const canSave =
-    status === "ready" && !saving && !!name && name.length <= 40 && form.description.length <= 100;
+  const canSave = formCanSave(status, saving, form);
 
   const save = async (): Promise<void> => {
     if (!canSave || !account) return;
@@ -205,18 +242,7 @@ export function CollectionEditorPage({ params }: Props): JSX.Element {
   }
 
   if (status !== "ready") {
-    const notice =
-      status === "unsupported"
-        ? { title: t.collectionsUnavailable, message: t.collectionFormUnavailable }
-        : status === "forbidden"
-          ? { title: t.collectionEditForbidden, message: t.collectionEditForbiddenHint }
-          : status === "limit"
-            ? { title: t.collectionLimitReached, message: t.collectionLimitReachedHint }
-            : {
-                title:
-                  httpStatusOf(loadError) === 404 ? t.collectionNotFound : t.collectionLoadError,
-                message: userMessageForError(loadError, t.collectionLoadError),
-              };
+    const notice = editorNotice(status, loadError);
     return (
       <PageShell title={title} showBack>
         <Notice
@@ -229,8 +255,7 @@ export function CollectionEditorPage({ params }: Props): JSX.Element {
   }
 
   const languages = appState.instance?.languages ?? [];
-  const languageOptions =
-    form.language && !languages.includes(form.language) ? [form.language, ...languages] : languages;
+  const languageOptions = languageChoices(form.language, languages);
 
   return (
     <PageShell

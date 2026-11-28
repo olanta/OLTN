@@ -1,4 +1,5 @@
 import type { JSX } from "preact";
+import type { MediaAttachment } from "../../api/types";
 import { useEffect } from "preact/hooks";
 import { useSnapshot } from "valtio";
 import { t } from "../../i18n/pt-BR";
@@ -9,6 +10,24 @@ export function MediaViewer(): JSX.Element | null {
   const intent = useSnapshot(store).ui.mediaViewer;
   if (!intent) return null;
   return <MediaViewerInner key={`${intent.instance}:${intent.index}`} />;
+}
+
+function MediaStage({ item }: { item: MediaAttachment }): JSX.Element {
+  const source = item.url ?? item.previewUrl;
+  if (item.type === "image") return <img src={source} alt={item.description ?? ""} />;
+  if (item.type === "gifv") {
+    return <video src={source} poster={item.previewUrl} controls autoplay loop muted playsinline />;
+  }
+  if (item.type === "video") return <video src={source} controls autoplay />;
+  if (item.type === "audio") return <audio src={source} controls autoplay />;
+  return (
+    <div class="center-state">
+      <Icon name="link-line" size={28} />
+      <a href={source} target="_blank" rel="noreferrer">
+        {source}
+      </a>
+    </div>
+  );
 }
 
 function MediaViewerInner(): JSX.Element | null {
@@ -68,30 +87,7 @@ function MediaViewerInner(): JSX.Element | null {
         <Icon name="back-line" size={22} />
       </button>
       <div class="media-viewer-stage">
-        {item.type === "image" ? (
-          <img src={item.url ?? item.previewUrl} alt={item.description ?? ""} />
-        ) : item.type === "gifv" ? (
-          <video
-            src={item.url ?? item.previewUrl}
-            poster={item.previewUrl}
-            controls
-            autoplay
-            loop
-            muted
-            playsinline
-          />
-        ) : item.type === "video" ? (
-          <video src={item.url ?? item.previewUrl} controls autoplay />
-        ) : item.type === "audio" ? (
-          <audio src={item.url ?? item.previewUrl} controls autoplay />
-        ) : (
-          <div class="center-state">
-            <Icon name="link-line" size={28} />
-            <a href={item.url ?? item.previewUrl} target="_blank" rel="noreferrer">
-              {item.url ?? item.previewUrl}
-            </a>
-          </div>
-        )}
+        <MediaStage item={item} />
       </div>
       <button
         type="button"

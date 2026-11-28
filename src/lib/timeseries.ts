@@ -39,6 +39,12 @@ function keyOf(status: Status): string {
   return status.uri || String(status.id);
 }
 
+function timeseriesCategory(status: Status, target: Status): TimeseriesCategory {
+  if (status.reblog) return "boost";
+  if (target.quote) return "quote";
+  return status.inReplyToId ? "reply" : "original";
+}
+
 function isHidden(status: Status): boolean {
   return !!status.filtered?.some(
     (result) => result.filter && result.filter.filterAction === "hide",
@@ -61,13 +67,8 @@ export function buildTimeseriesItems(
     if (blockedAccts.has(target.account.acct.toLowerCase())) continue;
     if (isHidden(target)) continue;
     seen.add(key);
-    const category: TimeseriesCategory = status.reblog
-      ? "boost"
-      : target.quote
-        ? "quote"
-        : status.inReplyToId
-          ? "reply"
-          : "original";
+    const category = timeseriesCategory(status, target);
+
     items.push({
       key,
       status,

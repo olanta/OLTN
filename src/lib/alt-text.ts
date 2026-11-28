@@ -240,6 +240,28 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function altTextErrorForResponse(status: number, detail: string): AltTextErrorKind | null {
+  if (
+    /referer|referrer|blocked.?origin|origin.*blocked/i.test(detail) &&
+    (status === 400 || status === 403)
+  ) {
+    return "referer";
+  }
+  if (status === 401 || status === 403 || /api key|invalid.*key/i.test(detail)) return "auth";
+  if (status === 429) return "limit";
+  if (status === 404) return "model";
+  if (status === 413) return "too-large";
+  if (
+    status === 400 &&
+    /model/i.test(detail) &&
+    /not found|not supported|unknown|invalid/i.test(detail)
+  ) {
+    return "model";
+  }
+  if (status === 400 && /image|video|media|format|unsupported/i.test(detail)) return "unsupported";
+  return null;
+}
+
 async function fetchWithErrors(url: string, init: RequestInit): Promise<Response> {
   let res: Response;
   try {
@@ -250,32 +272,8 @@ async function fetchWithErrors(url: string, init: RequestInit): Promise<Response
   }
   if (res.ok) return res;
   const detail = await res.text().catch(() => "");
-  if (
-    /referer|referrer|blocked.?origin|origin.*blocked/i.test(detail) &&
-    (res.status === 400 || res.status === 403)
-  ) {
-    throw new AltTextError("referer");
-  }
-  if (res.status === 401 || res.status === 403 || /api key|invalid.*key/i.test(detail)) {
-    throw new AltTextError("auth");
-  }
-  if (res.status === 429) throw new AltTextError("limit");
-  if (res.status === 404) throw new AltTextError("model");
-  if (res.status === 413) throw new AltTextError("too-large");
-  if (
-    res.status === 400 &&
-    /model/i.test(detail) &&
-    /not found|not supported|unknown|invalid/i.test(detail)
-  ) {
-    throw new AltTextError("model");
-  }
-  if (res.status === 400) {
-    if (/image|video|media|format|unsupported/i.test(detail)) {
-      throw new AltTextError("unsupported");
-    }
-    throw new AltTextError("server");
-  }
-  throw new AltTextError("server");
+  const kind = altTextErrorForResponse(res.status, detail);
+  throw new AltTextError(kind ?? "server");
 }
 
 interface GeminiResponse {
@@ -287,14 +285,10 @@ interface GeminiResponse {
   promptFeedback?: { blockReason?: string };
 }
 
-async function generateWithGemini(
+async function geminiParts(
   file: File,
-  settings: AltTextSettings,
   language: AltTextLanguage,
-  signal: AbortSignal,
-): Promise<string> {
-  if (!settings.geminiKey.trim()) throw new AltTextError("config");
-  const model = settings.geminiModel.trim() || DEFAULT_ALT_TEXT_SETTINGS.geminiModel;
+): Promise<Record<string, unknown>[]> {
   const parts: Record<string, unknown>[] = [];
   let prompt = PROMPTS[language].image;
 
@@ -330,6 +324,30 @@ async function generateWithGemini(
   }
 
   parts.unshift({ text: prompt });
+  return parts;
+}
+
+function geminiText(data: GeminiResponse | null): string {
+  const text =
+    data?.candidates?.[0]?.content?.parts
+      ?.filter((part) => typeof part.text === "string" && !part.thought)
+      .map((part) => part.text)
+      .join("") ?? "";
+  if (!text.trim()) {
+    throw new AltTextError(data?.promptFeedback?.blockReason ? "blocked" : "server");
+  }
+  return cleanAltText(text);
+}
+
+async function generateWithGemini(
+  file: File,
+  settings: AltTextSettings,
+  language: AltTextLanguage,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!settings.geminiKey.trim()) throw new AltTextError("config");
+  const model = settings.geminiModel.trim() || DEFAULT_ALT_TEXT_SETTINGS.geminiModel;
+  const parts = await geminiParts(file, language);
   const models = [
     ...new Set([
       model,
@@ -358,15 +376,7 @@ async function generateWithGemini(
         }),
       });
       const data = (await res.json().catch(() => null)) as GeminiResponse | null;
-      const text =
-        data?.candidates?.[0]?.content?.parts
-          ?.filter((part) => typeof part.text === "string" && !part.thought)
-          .map((part) => part.text)
-          .join("") ?? "";
-      if (!text.trim()) {
-        throw new AltTextError(data?.promptFeedback?.blockReason ? "blocked" : "server");
-      }
-      return cleanAltText(text);
+      return geminiText(data);
     } catch (err) {
       if (err instanceof AltTextError && err.kind === "model") {
         lastModelError = err;

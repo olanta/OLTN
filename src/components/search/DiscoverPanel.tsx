@@ -21,6 +21,163 @@ import { Icon } from "../ui/Icon";
 
 type DiscoverMode = "topics" | "languages";
 
+function DiscoverFollowButton({
+  state,
+  following,
+  onToggle,
+}: {
+  state: ReturnType<typeof useCollectionRelationships>["states"][string] | undefined;
+  following: boolean | undefined;
+  onToggle: () => void;
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      class={`btn sm ${following ? "ghost" : "primary"}`}
+      disabled={!state?.localId || state.busy}
+      onClick={onToggle}
+    >
+      {state?.busy ? (
+        <span class="spinner" />
+      ) : following ? (
+        state?.relationship?.requested ? (
+          t.followRequested
+        ) : (
+          t.unfollow
+        )
+      ) : (
+        t.follow
+      )}
+    </button>
+  );
+}
+
+function DiscoverResults({
+  loading,
+  failed,
+  hasRows,
+  accounts,
+  states,
+  viewer,
+  onGo,
+  toggle,
+  seedHandles,
+  visibleSeeds,
+  onRetry,
+  onMore,
+}: {
+  loading: boolean;
+  failed: boolean;
+  hasRows: boolean;
+  accounts: Account[];
+  states: ReturnType<typeof useCollectionRelationships>["states"];
+  viewer: { id: string; instance: string };
+  onGo: (href: string) => void;
+  toggle: (accountId: string) => Promise<void>;
+  seedHandles: readonly string[];
+  visibleSeeds: readonly string[];
+  onRetry: () => void;
+  onMore: () => void;
+}): JSX.Element {
+  if (loading) {
+    return (
+      <div class="center-state">
+        <span class="spinner" />
+      </div>
+    );
+  }
+  if (failed && !seedHandles.length) {
+    return (
+      <div class="center-state">
+        <Icon name="wifi-off-line" size={26} />
+        <h3>{t.errorLoad}</h3>
+        <button type="button" class="btn ghost" onClick={onRetry}>
+          <Icon name="refresh-2-line" size={16} />
+          {t.retry}
+        </button>
+      </div>
+    );
+  }
+  if (!hasRows) {
+    return (
+      <div class="center-state">
+        <Icon name="user-3-line" size={26} />
+        <h3>{t.discoverEmpty}</h3>
+      </div>
+    );
+  }
+  return (
+    <div class="discover-list">
+      {accounts.map((account) => {
+        const state = states[account.id];
+        return (
+          <DiscoverAccountRow
+            key={account.id}
+            account={account}
+            state={state}
+            self={account.id === viewer.id}
+            instance={viewer.instance}
+            onGo={onGo}
+            onToggle={() => void toggle(account.id)}
+          />
+        );
+      })}
+      {visibleSeeds.map((handle) => (
+        <DiscoverSeedRow key={handle} handle={handle} instance={viewer.instance} onGo={onGo} />
+      ))}
+      {seedHandles.length > visibleSeeds.length && (
+        <button type="button" class="btn ghost block" onClick={onMore}>
+          {t.loadMore}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DiscoverAccountRow({
+  account,
+  state,
+  self,
+  instance,
+  onGo,
+  onToggle,
+}: {
+  account: Account;
+  state: ReturnType<typeof useCollectionRelationships>["states"][string] | undefined;
+  self: boolean;
+  instance: string;
+  onGo: (href: string) => void;
+  onToggle: () => void;
+}): JSX.Element {
+  const relationship = state?.relationship;
+  const following = relationship?.following || relationship?.requested;
+  const bio = htmlToPlainText(account.note).trim();
+  return (
+    <div class="discover-account">
+      <button
+        type="button"
+        class="discover-account-main"
+        onClick={() => onGo(`/${encodeURIComponent(instance)}/a/${account.id}`)}
+      >
+        <Avatar src={account.avatar} name={account.displayName || account.username} size={42} />
+        <span class="row-main">
+          <span class="row-title">
+            <EmojiText text={account.displayName || account.username} emojis={account.emojis} />
+            {account.followersCount > 0 && (
+              <span class="discover-followers">
+                {shortNumber(account.followersCount)} {t.followers}
+              </span>
+            )}
+          </span>
+          <span class="row-sub">@{account.acct}</span>
+          {bio && <span class="discover-bio">{bio}</span>}
+        </span>
+      </button>
+      {!self && <DiscoverFollowButton state={state} following={following} onToggle={onToggle} />}
+    </div>
+  );
+}
+
 export function DiscoverPanel({ onGo }: { onGo: (href: string) => void }): JSX.Element | null {
   const viewer = currentAccount();
   const [mode, setMode] = useState<DiscoverMode>("topics");
@@ -154,101 +311,20 @@ export function DiscoverPanel({ onGo }: { onGo: (href: string) => void }): JSX.E
 
       <div class="discover-results">
         <h3 class="sub-section-title">{t.discoverProfiles}</h3>
-        {loading ? (
-          <div class="center-state">
-            <span class="spinner" />
-          </div>
-        ) : failed && !seedHandles.length ? (
-          <div class="center-state">
-            <Icon name="wifi-off-line" size={26} />
-            <h3>{t.errorLoad}</h3>
-            <button type="button" class="btn ghost" onClick={() => setTick((value) => value + 1)}>
-              <Icon name="refresh-2-line" size={16} />
-              {t.retry}
-            </button>
-          </div>
-        ) : !hasRows ? (
-          <div class="center-state">
-            <Icon name="user-3-line" size={26} />
-            <h3>{t.discoverEmpty}</h3>
-          </div>
-        ) : (
-          <div class="discover-list">
-            {accounts.map((account) => {
-              const state = states[account.id];
-              const following = state?.relationship?.following || state?.relationship?.requested;
-              const self = account.id === viewer.id;
-              const bio = htmlToPlainText(account.note).trim();
-              return (
-                <div class="discover-account" key={account.id}>
-                  <button
-                    type="button"
-                    class="discover-account-main"
-                    onClick={() => onGo(`/${encodeURIComponent(viewer.instance)}/a/${account.id}`)}
-                  >
-                    <Avatar
-                      src={account.avatar}
-                      name={account.displayName || account.username}
-                      size={42}
-                    />
-                    <span class="row-main">
-                      <span class="row-title">
-                        <EmojiText
-                          text={account.displayName || account.username}
-                          emojis={account.emojis}
-                        />
-                        {account.followersCount > 0 && (
-                          <span class="discover-followers">
-                            {shortNumber(account.followersCount)} {t.followers}
-                          </span>
-                        )}
-                      </span>
-                      <span class="row-sub">@{account.acct}</span>
-                      {bio && <span class="discover-bio">{bio}</span>}
-                    </span>
-                  </button>
-                  {!self && (
-                    <button
-                      type="button"
-                      class={`btn sm ${following ? "ghost" : "primary"}`}
-                      disabled={!state?.localId || state.busy}
-                      onClick={() => void toggle(account.id)}
-                    >
-                      {state?.busy ? (
-                        <span class="spinner" />
-                      ) : following ? (
-                        state.relationship?.requested ? (
-                          t.followRequested
-                        ) : (
-                          t.unfollow
-                        )
-                      ) : (
-                        t.follow
-                      )}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {visibleSeeds.map((handle) => (
-              <DiscoverSeedRow
-                key={handle}
-                handle={handle}
-                instance={viewer.instance}
-                onGo={onGo}
-              />
-            ))}
-            {seedHandles.length > seedLimit && (
-              <button
-                type="button"
-                class="btn ghost discover-seed-more"
-                onClick={() => setSeedLimit((value) => value + 80)}
-              >
-                {t.showMore} ({seedHandles.length - seedLimit})
-              </button>
-            )}
-          </div>
-        )}
+        <DiscoverResults
+          loading={loading}
+          failed={failed}
+          hasRows={hasRows}
+          accounts={accounts}
+          states={states}
+          viewer={viewer}
+          onGo={onGo}
+          toggle={toggle}
+          seedHandles={seedHandles}
+          visibleSeeds={visibleSeeds}
+          onRetry={() => setTick((value) => value + 1)}
+          onMore={() => setSeedLimit((value) => value + 80)}
+        />
       </div>
     </div>
   );

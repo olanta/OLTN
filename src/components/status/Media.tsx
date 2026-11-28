@@ -1,4 +1,4 @@
-import type { JSX } from "preact";
+import type { JSX, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useSnapshot } from "valtio";
 import { decodeBlurHash } from "fast-blurhash";
@@ -51,42 +51,103 @@ function BlurhashCanvas({ hash }: { hash: string }): JSX.Element | null {
   return <canvas ref={ref} class="blurhash" aria-hidden />;
 }
 
-function MediaItem({
+function MediaBody({
   attachment,
-  total,
-  sensitive,
-  onOpen,
+  full,
+  description,
+  style,
+  animated,
+  videoRef,
+  loaded,
+  setLoaded,
 }: {
   attachment: MediaAttachment;
-  total: number;
-  sensitive: boolean;
-  onOpen: (e: MouseEvent) => void;
+  full: string | undefined;
+  description: string;
+  style: { aspectRatio: string; width: string | undefined } | undefined;
+  animated: boolean;
+  videoRef: RefObject<HTMLVideoElement | null>;
+  loaded: boolean;
+  setLoaded: (value: boolean) => void;
+}): JSX.Element | null {
+  const animatedVideo = animated && attachment.type === "gifv";
+  if (animatedVideo) {
+    return (
+      <video
+        ref={videoRef}
+        src={full}
+        poster={attachment.previewUrl}
+        autoPlay
+        loop
+        muted
+        playsInline
+        aria-label={description}
+      />
+    );
+  }
+  if (attachment.type === "image" || attachment.type === "gifv") {
+    return (
+      <img
+        src={animated ? full : attachment.previewUrl}
+        alt={description}
+        width={attachment.meta?.original?.width ?? undefined}
+        height={attachment.meta?.original?.height ?? undefined}
+        loading="lazy"
+        decoding="async"
+        style={style}
+        class={loaded ? "loaded" : ""}
+        onLoad={() => setLoaded(true)}
+        onError={() => setLoaded(true)}
+      />
+    );
+  }
+  if (attachment.type === "video") {
+    return (
+      <video
+        src={full}
+        poster={attachment.previewUrl}
+        controls
+        preload="metadata"
+        playsInline
+        muted
+        aria-label={description}
+      />
+    );
+  }
+  if (attachment.type === "audio") return <audio src={full} controls preload="metadata" />;
+  if (attachment.type === "unknown" && full) {
+    return (
+      <a
+        class="media-unknown"
+        href={full}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <Icon name="link-line" size={18} />
+        <span>{description}</span>
+      </a>
+    );
+  }
+  return null;
+}
+
+function MediaVisual({
+  attachment,
+  full,
+  description,
+  style,
+  animated,
+}: {
+  attachment: MediaAttachment;
+  full: string | undefined;
+  description: string;
+  style: { aspectRatio: string; width: string | undefined } | undefined;
+  animated: boolean;
 }): JSX.Element {
-  const [revealed, setRevealed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const autoplayGifs = useSnapshot(store).settings.autoplayGifs;
-  const ratio = attachmentRatio(attachment);
-  const single = total === 1;
-  const blurred = sensitive && !revealed;
-  // Single media is centered in the column: give it a definite width derived
-  // from the aspect ratio, capped so the height stays within 480px.
-  const style = ratio
-    ? {
-        aspectRatio: String(ratio),
-        width: single ? `min(100%, ${Math.round(480 * ratio)}px)` : undefined,
-      }
-    : undefined;
-  const description = attachment.description || t.media;
-  const full = attachment.url ?? attachment.previewUrl;
-  const isGif = attachment.type === "gifv" || isGifUrl(attachment.url);
-  const animated = autoplayGifs && isGif && !blurred;
-  // Mastodon turns uploaded GIFs into silent MP4s (`gifv`), so they need a
-  // video element to animate; GIFs kept as `image` animate in the img itself.
   const animatedVideo = animated && attachment.type === "gifv";
-
-  // Offscreen autoplaying gifv videos keep decoding forever otherwise; pause
-  // them outside the viewport and resume when they scroll back in.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || typeof IntersectionObserver === "undefined") return;
@@ -101,63 +162,64 @@ function MediaItem({
   }, [animatedVideo]);
 
   return (
+    <>
+      {attachment.blurhash && <BlurhashCanvas hash={attachment.blurhash} />}
+      <MediaBody
+        attachment={attachment}
+        full={full}
+        description={description}
+        style={style}
+        animated={animated}
+        videoRef={videoRef}
+        loaded={loaded}
+        setLoaded={setLoaded}
+      />
+      {attachment.type === "gifv" && <span class="gif-badge">GIF</span>}
+    </>
+  );
+}
+
+function MediaItem({
+  attachment,
+  total,
+  sensitive,
+  onOpen,
+}: {
+  attachment: MediaAttachment;
+  total: number;
+  sensitive: boolean;
+  onOpen: (e: MouseEvent) => void;
+}): JSX.Element {
+  const [revealed, setRevealed] = useState(false);
+  const autoplayGifs = useSnapshot(store).settings.autoplayGifs;
+  const ratio = attachmentRatio(attachment);
+  const single = total === 1;
+  const blurred = sensitive && !revealed;
+  const style = ratio
+    ? {
+        aspectRatio: String(ratio),
+        width: single ? `min(100%, ${Math.round(480 * ratio)}px)` : undefined,
+      }
+    : undefined;
+  const description = attachment.description || t.media;
+  const full = attachment.url ?? attachment.previewUrl;
+  const isGif = attachment.type === "gifv" || isGifUrl(attachment.url);
+  const animated = autoplayGifs && isGif && !blurred;
+
+  return (
     <figure
-      class={`media-item type-${attachment.type} ${total === 1 ? "single" : ""}`}
+      class={`media-item type-${attachment.type} ${single ? "single" : ""}`}
       style={style}
       onClick={onOpen}
     >
-      {!blurred && attachment.blurhash && <BlurhashCanvas hash={attachment.blurhash} />}
-      {!blurred && animatedVideo && (
-        <video
-          ref={videoRef}
-          src={full}
-          poster={attachment.previewUrl}
-          autoPlay
-          loop
-          muted
-          playsInline
-          aria-label={description}
+      {!blurred && (
+        <MediaVisual
+          attachment={attachment}
+          full={full}
+          description={description}
+          style={style}
+          animated={animated}
         />
-      )}
-      {!blurred &&
-        !animatedVideo &&
-        (attachment.type === "image" || attachment.type === "gifv") && (
-          <img
-            src={animated ? full : attachment.previewUrl}
-            alt={description}
-            width={attachment.meta?.original?.width ?? undefined}
-            height={attachment.meta?.original?.height ?? undefined}
-            loading="lazy"
-            decoding="async"
-            style={style}
-            class={loaded ? "loaded" : ""}
-            onLoad={() => setLoaded(true)}
-            onError={() => setLoaded(true)}
-          />
-        )}
-      {!blurred && attachment.type === "video" && (
-        <video
-          src={full}
-          poster={attachment.previewUrl}
-          controls
-          preload="metadata"
-          playsInline
-          muted
-          aria-label={description}
-        />
-      )}
-      {!blurred && attachment.type === "audio" && <audio src={full} controls preload="metadata" />}
-      {!blurred && attachment.type === "unknown" && full && (
-        <a
-          class="media-unknown"
-          href={full}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Icon name="link-line" size={18} />
-          <span>{description}</span>
-        </a>
       )}
       {blurred && (
         <div class="media-blur">
@@ -174,7 +236,6 @@ function MediaItem({
           </button>
         </div>
       )}
-      {attachment.type === "gifv" && !blurred && <span class="gif-badge">GIF</span>}
     </figure>
   );
 }

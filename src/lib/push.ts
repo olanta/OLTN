@@ -122,46 +122,57 @@ export async function isPushEnabled(account: AccountMeta): Promise<boolean> {
   }
 }
 
-export async function enablePush(account: AccountMeta): Promise<void> {
+async function ensurePushPermission(): Promise<void> {
   const support = pushSupport();
   if (support !== "supported") {
     throw new PushError(support === "insecure" ? "insecure" : "unsupported");
   }
   if (Notification.permission === "denied") throw new PushError("permission");
-  if (Notification.permission !== "granted") {
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") throw new PushError("permission");
-  }
+  if (Notification.permission === "granted") return;
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") throw new PushError("permission");
+}
 
-  const { registration, key } = await preparePush(account);
-  let subscription = await registration.pushManager.getSubscription();
-  if (subscription && !sameKey(subscription.options.applicationServerKey, key)) {
-    await subscription.unsubscribe();
-    subscription = null;
+async function ensurePushSubscription(
+  registration: ServiceWorkerRegistration,
+  key: Uint8Array,
+): Promise<PushSubscription> {
+  const existing = await registration.pushManager.getSubscription();
+  if (existing && !sameKey(existing.options.applicationServerKey, key)) {
+    await existing.unsubscribe();
+  } else if (existing) {
+    return existing;
   }
-  if (!subscription) {
-    try {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: key.buffer as ArrayBuffer,
-      });
-    } catch {
-      throw new PushError("subscription");
-    }
+  try {
+    return await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: key.buffer as ArrayBuffer,
+    });
+  } catch {
+    throw new PushError("subscription");
   }
+}
 
+function pushSubscriptionFields(subscription: PushSubscription): {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+} {
   const json = subscription.toJSON();
   const p256dh = json.keys?.p256dh;
   const auth = json.keys?.auth;
   if (!json.endpoint || !p256dh || !auth) throw new PushError("subscription");
+  return { endpoint: json.endpoint, p256dh, auth };
+}
 
+export async function enablePush(account: AccountMeta): Promise<void> {
+  await ensurePushPermission();
+  const { registration, key } = await preparePush(account);
+  const subscription = await ensurePushSubscription(registration, key);
+  const { endpoint, p256dh, auth } = pushSubscriptionFields(subscription);
   const client = getRest(account.instance, account.accessToken);
   const params: PushCreateParams = {
-    subscription: {
-      endpoint: json.endpoint,
-      keys: { p256dh, auth },
-      standard: true,
-    },
+    subscription: { endpoint, keys: { p256dh, auth }, standard: true },
     data: {
       alerts: {
         follow: true,

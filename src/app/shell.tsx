@@ -16,9 +16,9 @@ import { useHotkeys } from "../lib/hotkeys";
 import { supportsCollections } from "../lib/instance-features";
 import { beginPointerDrag, dropTarget, type DropTarget } from "../lib/pointer-drag";
 import { clampWidth, moveInOrder, orderColumns, routeMode } from "../lib/layout";
-import { backOrHome, Link, matchRoutes, navigate, useRouter } from "../lib/router";
+import { backOrHome, Link, matchRoutes, navigate, useRouter, type RouteMatch } from "../lib/router";
 import { shortcutLabel, shortcutRoute } from "./shortcuts";
-import { routes } from "./routes";
+import { routes, type AppRoute } from "./routes";
 import { ColumnContent, iconForShortcut } from "./column-content";
 import { SocialHome, SocialNav, SocialSidebar } from "./social";
 import { FloatCanvas } from "./floats";
@@ -968,6 +968,65 @@ export function MultiColumns(): JSX.Element {
 
 /* ---------------- routing + guard ---------------- */
 
+function NotFoundPage(): JSX.Element {
+  return (
+    <>
+      <header class="deck-header">
+        <h1>{t.pageNotFound}</h1>
+      </header>
+      <div class="center-state">
+        <Icon name="question-line" size={28} />
+        <button type="button" class="btn ghost" onClick={() => navigate("/")}>
+          {t.goHome}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function routePage(match: RouteMatch<AppRoute> | null, query: URLSearchParams): JSX.Element {
+  if (!match) return <NotFoundPage />;
+  const Page = match.def.page;
+  return <Page params={match.params} query={query} />;
+}
+
+function pageClass(path: string, wide: boolean, centered: boolean): string {
+  return `deck ${path === "/login" ? "full" : ""} ${centered ? "centered" : ""} ${wide ? "wide" : ""}`;
+}
+
+function RoutedBody({
+  mode,
+  path,
+  content,
+  wide,
+  centered,
+}: {
+  mode: ReturnType<typeof routeMode>;
+  path: string;
+  content: JSX.Element;
+  wide: boolean;
+  centered: boolean;
+}): JSX.Element {
+  if (mode === "social") {
+    return (
+      <div class="social-shell">
+        <SocialNav />
+        <main class="deck social-deck" id="main" tabindex={-1}>
+          {path === "/" ? <SocialHome /> : content}
+        </main>
+        <SocialSidebar />
+      </div>
+    );
+  }
+  if (mode === "deck") return <MultiColumns />;
+  if (mode === "floats") return <FloatCanvas />;
+  return (
+    <main class={pageClass(path, wide, centered)} id="main" tabindex={-1}>
+      {content}
+    </main>
+  );
+}
+
 export function Routed(): JSX.Element {
   const route = useRouter();
   const state = useAppState();
@@ -981,10 +1040,8 @@ export function Routed(): JSX.Element {
   }, [state.booted, state.auth, route.path]);
 
   const match = matchRoutes(routes, route.path);
-  const Page = match?.def.page;
   const needAuth = match?.def.auth;
   const authed = state.auth === "authenticated";
-
   const profileHref =
     me && account ? `/${encodeURIComponent(account.instance)}/a/${me.id}` : "/login";
 
@@ -995,9 +1052,9 @@ export function Routed(): JSX.Element {
   const desktop = useIsDesktop();
   const mode = routeMode(route.path, authed, state.settings.layout, desktop);
   const wide = !!match?.def.wide;
-  // With the float layout, pages center themselves (login keeps its full layout).
-  const centerPage =
-    !wide && mode === "page" && state.settings.layout === "floats" && route.path !== "/login";
+  const centered =
+    !wide && mode === "page" && (match?.def.centered || state.settings.layout === "floats");
+  const content = routePage(match, route.query);
 
   if (needAuth && !authed) {
     return (
@@ -1009,48 +1066,9 @@ export function Routed(): JSX.Element {
     );
   }
 
-  const content =
-    Page && match ? (
-      <Page params={match.params} query={route.query} />
-    ) : (
-      <>
-        <header class="deck-header">
-          <h1>{t.pageNotFound}</h1>
-        </header>
-        <div class="center-state">
-          <Icon name="question-line" size={28} />
-          <button type="button" class="btn ghost" onClick={() => navigate("/")}>
-            {t.goHome}
-          </button>
-        </div>
-      </>
-    );
-
   return (
     <Shell social={mode === "social"}>
-      {mode === "social" ? (
-        <div class="social-shell">
-          <SocialNav />
-          <main class="deck social-deck" id="main" tabindex={-1}>
-            {route.path === "/" ? <SocialHome /> : content}
-          </main>
-          <SocialSidebar />
-        </div>
-      ) : mode === "deck" ? (
-        <MultiColumns />
-      ) : mode === "floats" ? (
-        <FloatCanvas />
-      ) : (
-        <main
-          class={`deck ${route.path === "/login" ? "full" : ""} ${
-            !wide && (match?.def.centered || centerPage) ? "centered" : ""
-          } ${wide ? "wide" : ""}`}
-          id="main"
-          tabindex={-1}
-        >
-          {content}
-        </main>
-      )}
+      <RoutedBody mode={mode} path={route.path} content={content} wide={wide} centered={centered} />
     </Shell>
   );
 }

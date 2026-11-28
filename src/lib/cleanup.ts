@@ -78,22 +78,24 @@ export function normalizeCleanupPolicy(value: unknown): CleanupPolicy {
   };
 }
 
+const KEEP_RULES: ((status: Status, policy: CleanupPolicy) => unknown)[] = [
+  (status, policy) => policy.keepPinned && status.pinned,
+  (status, policy) => policy.keepDirect && status.visibility === "direct",
+  (status, policy) => policy.keepFavourited && status.favourited,
+  (status, policy) => policy.keepBookmarked && status.bookmarked,
+  (status, policy) => policy.keepPolls && status.poll,
+  (status, policy) => policy.keepMedia && (status.mediaAttachments?.length ?? 0) > 0,
+  (status, policy) =>
+    policy.minFavourites > 0 && (status.favouritesCount ?? 0) >= policy.minFavourites,
+  (status, policy) => policy.minBoosts > 0 && (status.reblogsCount ?? 0) >= policy.minBoosts,
+];
+
 /** True when the post is older than the policy and matches no exception. */
 export function shouldDeleteStatus(status: Status, policy: CleanupPolicy, cutoff: number): boolean {
   const createdAt = Date.parse(status.createdAt);
   if (!Number.isFinite(createdAt) || createdAt >= cutoff) return false;
-  if (policy.keepPinned && status.pinned) return false;
-  if (policy.keepDirect && status.visibility === "direct") return false;
-  if (policy.keepFavourited && status.favourited) return false;
-  if (policy.keepBookmarked && status.bookmarked) return false;
-  if (policy.keepPolls && status.poll) return false;
-  if (policy.keepMedia && (status.mediaAttachments?.length ?? 0) > 0) return false;
-  if (policy.minFavourites > 0 && (status.favouritesCount ?? 0) >= policy.minFavourites)
-    return false;
-  if (policy.minBoosts > 0 && (status.reblogsCount ?? 0) >= policy.minBoosts) return false;
-  return true;
+  return !KEEP_RULES.some((rule) => rule(status, policy));
 }
-
 export function cleanupDue(
   policy: CleanupPolicy | undefined,
   lastRun: number | undefined,
@@ -170,6 +172,115 @@ export interface CleanupOptions {
 
 const deleteDelay = (): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, 900));
 
+interface CleanupRunContext {
+  client: RestClient;
+  policy: CleanupPolicy;
+  passCutoff: number;
+  floor: number;
+  maxDeletes: number;
+  sleep: (ms: number) => Promise<void>;
+  onDeleted?: (status: Status) => void;
+  onProgress?: (result: CleanupResult) => void;
+  result: CleanupResult;
+  lastInspectedId?: string;
+}
+
+type StatusOutcome = "next" | "done" | "stop";
+
+async function processCleanupStatus(
+  ctx: CleanupRunContext,
+  status: Status,
+): Promise<StatusOutcome> {
+  const createdAt = Date.parse(status.createdAt);
+  if (Number.isFinite(createdAt) && createdAt < ctx.floor) return "done";
+  if (!Number.isFinite(createdAt) || createdAt > ctx.passCutoff) {
+    ctx.lastInspectedId = status.id;
+    return "next";
+  }
+
+  ctx.result.scanned += 1;
+  if (!shouldDeleteStatus(status, ctx.policy, ctx.passCutoff)) {
+    ctx.result.kept += 1;
+    ctx.lastInspectedId = status.id;
+    return "next";
+  }
+
+  try {
+    await ctx.client.v1.statuses.$select(status.id).remove();
+    ctx.result.deleted += 1;
+    ctx.lastInspectedId = status.id;
+    ctx.onDeleted?.(status);
+    await ctx.sleep(DELETE_DELAY_MS);
+    ctx.onProgress?.(ctx.result);
+    return "next";
+  } catch (err) {
+    const httpStatus = httpStatusOf(err);
+    if (httpStatus === 401 || httpStatus === 403) throw err;
+    if (httpStatus === 404 || httpStatus === 410) {
+      // Another client, the server cleanup or an earlier interrupted run
+      // already removed it. Treat it as handled and keep going.
+      ctx.result.deleted += 1;
+      ctx.lastInspectedId = status.id;
+      ctx.onDeleted?.(status);
+      ctx.onProgress?.(ctx.result);
+      return "next";
+    }
+    ctx.result.stopped = true;
+    ctx.result.failed += 1;
+    ctx.result.rateLimited = httpStatus === 429;
+    ctx.onProgress?.(ctx.result);
+    return "stop";
+  }
+}
+
+type PageOutcome = "continue" | "done" | "stop";
+
+async function processStatusPage(
+  ctx: CleanupRunContext,
+  statuses: readonly Status[],
+): Promise<PageOutcome> {
+  for (const status of statuses) {
+    if (ctx.result.deleted >= ctx.maxDeletes) {
+      ctx.result.stopped = true;
+      return "done";
+    }
+    const outcome = await processCleanupStatus(ctx, status);
+    if (outcome === "stop") return "stop";
+    if (outcome === "done") return "done";
+  }
+  return "continue";
+}
+
+function finishRun(
+  ctx: CleanupRunContext,
+  completedThrough: number,
+  maxId?: string,
+): CleanupResult {
+  return finish(
+    ctx.result,
+    completedThrough,
+    ctx.floor,
+    ctx.passCutoff,
+    ctx.lastInspectedId,
+    maxId,
+  );
+}
+
+function nextCleanupPage(
+  statuses: readonly Status[],
+  page: number,
+  result: CleanupResult,
+): string | null {
+  if (statuses.length < PAGE_SIZE) return null;
+  const next = statuses[statuses.length - 1]?.id;
+  if (!next) return null;
+  if (page === MAX_PAGES - 1) {
+    result.stopped = true;
+    return null;
+  }
+  return next;
+}
+
 /**
  * Deletes eligible posts newest to oldest in resumable passes. The statuses API
  * only pages newest-first, so the cursor records the last inspected status and
@@ -198,103 +309,42 @@ export async function runCleanup({
     stopped: false,
     rateLimited: false,
   };
-
   if (passCutoff <= floor) {
     result.inspectedThrough = floor;
     return result;
   }
 
+  const ctx: CleanupRunContext = {
+    client,
+    policy,
+    passCutoff,
+    floor,
+    maxDeletes,
+    sleep,
+    onDeleted,
+    onProgress,
+    result,
+  };
   let maxId = storedCursor?.maxId;
-  let lastInspectedId: string | undefined;
-  let completed = false;
 
   for (let page = 0; page < MAX_PAGES; page++) {
     const statuses = await client.v1.accounts.$select(accountId).statuses.list({
       limit: PAGE_SIZE,
       maxId,
     });
-    if (!statuses.length) {
-      completed = true;
-      break;
-    }
+    if (!statuses.length) break;
 
-    for (const status of statuses) {
-      if (result.deleted >= maxDeletes) {
-        result.stopped = true;
-        break;
-      }
-      const createdAt = Date.parse(status.createdAt);
-      if (Number.isFinite(createdAt) && createdAt < floor) {
-        completed = true;
-        break;
-      }
-      if (!Number.isFinite(createdAt) || createdAt > passCutoff) {
-        lastInspectedId = status.id;
-        continue;
-      }
-
-      result.scanned += 1;
-      if (!shouldDeleteStatus(status, policy, passCutoff)) {
-        result.kept += 1;
-        lastInspectedId = status.id;
-        continue;
-      }
-
-      try {
-        await client.v1.statuses.$select(status.id).remove();
-        result.deleted += 1;
-        lastInspectedId = status.id;
-        onDeleted?.(status);
-        await sleep(DELETE_DELAY_MS);
-      } catch (err) {
-        const httpStatus = httpStatusOf(err);
-        if (httpStatus === 401 || httpStatus === 403) throw err;
-        if (httpStatus === 404 || httpStatus === 410) {
-          // Another client, the server cleanup or an earlier interrupted run
-          // already removed it. Treat it as handled and keep going.
-          result.deleted += 1;
-          lastInspectedId = status.id;
-          onDeleted?.(status);
-          onProgress?.(result);
-          continue;
-        }
-        if (httpStatus === 429) {
-          result.stopped = true;
-          result.rateLimited = true;
-          result.failed += 1;
-          onProgress?.(result);
-          return finish(result, completedThrough, floor, passCutoff, lastInspectedId, maxId);
-        }
-        // Transient failures should retry the same post later instead of
-        // advancing the cursor past it.
-        result.stopped = true;
-        result.failed += 1;
-        onProgress?.(result);
-        return finish(result, completedThrough, floor, passCutoff, lastInspectedId, maxId);
-      }
-      onProgress?.(result);
-    }
-
-    if (completed || result.stopped) break;
-    if (statuses.length < PAGE_SIZE) {
-      completed = true;
-      break;
-    }
-    const last = statuses[statuses.length - 1];
-    if (!last) {
-      completed = true;
-      break;
-    }
-    maxId = last.id;
-    if (page === MAX_PAGES - 1) {
-      result.stopped = true;
-      break;
-    }
+    const outcome = await processStatusPage(ctx, statuses);
+    if (outcome === "stop") return finishRun(ctx, completedThrough, maxId);
+    if (outcome === "done") break;
+    const next = nextCleanupPage(statuses, page, result);
+    if (!next) break;
+    maxId = next;
     await sleep(PAGE_DELAY_MS);
   }
 
   onProgress?.(result);
-  return finish(result, completedThrough, floor, passCutoff, lastInspectedId, maxId);
+  return finishRun(ctx, completedThrough, maxId);
 }
 
 function finish(

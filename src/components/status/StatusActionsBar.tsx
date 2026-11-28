@@ -33,6 +33,14 @@ interface StatusActionsBarProps {
   onPin: (e: MouseEvent) => void;
 }
 
+function actionLabel(label: string, count: number): string {
+  return count > 0 ? `${label} (${count})` : label;
+}
+
+function ActionCount({ count }: { count: number }): JSX.Element | null {
+  return count > 0 ? <span class="count">{shortNumber(count)}</span> : null;
+}
+
 /** Reply / boost / fav / bookmark bar plus edit, delete and more-menu triggers. */
 export function StatusActionsBar({
   target,
@@ -60,24 +68,24 @@ export function StatusActionsBar({
         type="button"
         class="status-action reply"
         title={t.reply}
-        aria-label={target.repliesCount > 0 ? `${t.reply} (${target.repliesCount})` : t.reply}
+        aria-label={actionLabel(t.reply, target.repliesCount)}
         onClick={onReply}
         disabled={!canAct}
       >
         <Icon name="share-forward-line" size={16} class="rot-180" />
-        {target.repliesCount > 0 && <span class="count">{shortNumber(target.repliesCount)}</span>}
+        <ActionCount count={target.repliesCount} />
       </button>
       {showQuote && (
         <button
           type="button"
           class="status-action quote"
           title={t.quote}
-          aria-label={target.quotesCount > 0 ? `${t.quote} (${target.quotesCount})` : t.quote}
+          aria-label={actionLabel(t.quote, target.quotesCount)}
           onClick={onQuote}
           disabled={!canAct}
         >
           <Icon name="quote-left-line" size={16} />
-          {target.quotesCount > 0 && <span class="count">{shortNumber(target.quotesCount)}</span>}
+          <ActionCount count={target.quotesCount} />
         </button>
       )}
       {showBoost && (
@@ -85,13 +93,13 @@ export function StatusActionsBar({
           type="button"
           class={`status-action boost ${target.reblogged ? "on" : ""}`}
           title={t.boost}
-          aria-label={target.reblogsCount > 0 ? `${t.boost} (${target.reblogsCount})` : t.boost}
+          aria-label={actionLabel(t.boost, target.reblogsCount)}
           aria-pressed={!!target.reblogged}
           onClick={(e) => onAct("boost", e)}
           disabled={!canAct}
         >
           <Icon name="repeat-line" size={16} />
-          {target.reblogsCount > 0 && <span class="count">{shortNumber(target.reblogsCount)}</span>}
+          <ActionCount count={target.reblogsCount} />
         </button>
       )}
       <button
@@ -130,6 +138,60 @@ export function StatusActionsBar({
       >
         <Icon name="share-2-line" size={16} />
       </button>
+      <ExtraActions
+        showPin={showPin}
+        showEdit={showEdit}
+        showDelete={showDelete}
+        pinned={pinned}
+        onPin={onPin}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+      {showMore && (
+        <div class="action-more">
+          <button
+            type="button"
+            class={`status-action more ${menuOpen ? "on" : ""}`}
+            title={t.moreOptions}
+            aria-label={t.moreOptions}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={onMore}
+          >
+            <Icon name="more-1-line" size={16} />
+          </button>
+        </div>
+      )}
+      <div class="spacer" />
+      {target.editedAt && (
+        <span class="edit-badge" title={fullDate(target.editedAt)}>
+          <Icon name="history-line" size={13} />
+          {t.edited}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ExtraActions({
+  showPin,
+  showEdit,
+  showDelete,
+  pinned,
+  onPin,
+  onEdit,
+  onDelete,
+}: {
+  showPin: boolean;
+  showEdit: boolean;
+  showDelete: boolean;
+  pinned: boolean;
+  onPin: (e: MouseEvent) => void;
+  onEdit: (e: MouseEvent) => void;
+  onDelete: (e: MouseEvent) => void;
+}): JSX.Element {
+  return (
+    <>
       {showPin && (
         <button
           type="button"
@@ -164,28 +226,6 @@ export function StatusActionsBar({
           <Icon name="delete-line" size={16} />
         </button>
       )}
-      {showMore && (
-        <div class="action-more">
-          <button
-            type="button"
-            class={`status-action more ${menuOpen ? "on" : ""}`}
-            title={t.moreOptions}
-            aria-label={t.moreOptions}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            onClick={onMore}
-          >
-            <Icon name="more-1-line" size={16} />
-          </button>
-        </div>
-      )}
-      <div class="spacer" />
-      {target.editedAt && (
-        <span class="edit-badge" title={fullDate(target.editedAt)}>
-          <Icon name="history-line" size={13} />
-          {t.edited}
-        </span>
-      )}
-    </div>
+    </>
   );
 }

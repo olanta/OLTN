@@ -617,6 +617,15 @@ export function extractCodeBlocks(text: string): CodeBlock[] {
   return blocks;
 }
 
+function tokenColor(match: RegExpExecArray, isLisp: boolean, keywords: readonly string[]): string {
+  const word = isLisp ? match[4]?.toLowerCase() : match[4];
+  if (match[1]) return COLORS.comment;
+  if (match[2]) return COLORS.string;
+  if (match[3]) return COLORS.number;
+  if (word && keywords.includes(word)) return COLORS.keyword;
+  return COLORS.text;
+}
+
 /** Simplified highlight: comment, string, number and keyword. */
 export function tokenizeLine(line: string, lang: string): Token[] {
   const normalized = normalizeLang(lang);
@@ -633,13 +642,7 @@ export function tokenizeLine(line: string, lang: string): Token[] {
   while ((match = re.exec(line))) {
     if (match.index > last)
       tokens.push({ text: line.slice(last, match.index), color: COLORS.text });
-    const word = isLisp ? match[4]?.toLowerCase() : match[4];
-    if (match[1]) tokens.push({ text: match[0], color: COLORS.comment });
-    else if (match[2]) tokens.push({ text: match[0], color: COLORS.string });
-    else if (match[3]) tokens.push({ text: match[0], color: COLORS.number });
-    else if (word && keywords.includes(word))
-      tokens.push({ text: match[0], color: COLORS.keyword });
-    else tokens.push({ text: match[0], color: COLORS.text });
+    tokens.push({ text: match[0], color: tokenColor(match, isLisp, keywords) });
     last = match.index + match[0].length;
   }
   if (last < line.length) tokens.push({ text: line.slice(last), color: COLORS.text });
@@ -671,29 +674,46 @@ function roundRect(
   ctx.closePath();
 }
 
-/** Renders the block as PNG (2x) and returns a File for upload. */
-export async function codeBlockToImageFile(block: CodeBlock): Promise<File | null> {
-  if (typeof document === "undefined") return null;
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  let lines = block.code.replace(/\t/g, "  ").replace(/\r/g, "").split("\n");
+function normalizeLines(code: string): string[] {
+  const lines = code.replace(/\t/g, "  ").replace(/\r/g, "").split("\n");
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  if (!lines.length) lines = [""];
+  return lines.length ? lines : [""];
+}
 
-  ctx.font = `${FONT_SIZE}px ${FONT_STACK}`;
-  const tokenLines = lines.map((line) => tokenizeLine(line, block.lang));
+function measureMaxWidth(ctx: CanvasRenderingContext2D, tokenLines: Token[][]): number {
   let maxWidth = 0;
   for (const tokens of tokenLines) {
     let width = 0;
     for (const token of tokens) width += ctx.measureText(token.text).width;
     maxWidth = Math.max(maxWidth, width);
   }
-  const contentWidth = Math.max(160, Math.min(maxWidth, MAX_CONTENT));
+  return maxWidth;
+}
 
-  // Visual line wrapping (keeping token colors).
+function fitPrefix(ctx: CanvasRenderingContext2D, text: string, width: number): number {
+  let cut = text.length - 1;
+  while (cut > 0 && ctx.measureText(text.slice(0, cut)).width > width) cut--;
+  return cut;
+}
+
+function splitTokenAt(
+  ctx: CanvasRenderingContext2D,
+  rest: string,
+  available: number,
+  contentWidth: number,
+): { head: string; rest: string } {
+  if (ctx.measureText(rest).width <= available) return { head: rest, rest: "" };
+  const cut = fitPrefix(ctx, rest, contentWidth);
+  if (cut === 0) return { head: rest, rest: "" };
+  return { head: rest.slice(0, cut), rest: rest.slice(cut) };
+}
+
+function wrapTokenLines(
+  ctx: CanvasRenderingContext2D,
+  tokenLines: Token[][],
+  contentWidth: number,
+): Token[][] {
   const visual: Token[][] = [];
   for (const tokens of tokenLines) {
     let line: Token[] = [];
@@ -701,36 +721,28 @@ export async function codeBlockToImageFile(block: CodeBlock): Promise<File | nul
     for (const token of tokens) {
       let rest = token.text;
       while (rest.length) {
-        const restWidth = ctx.measureText(rest).width;
-        if (x + restWidth <= contentWidth) {
-          line.push({ text: rest, color: token.color });
-          x += restWidth;
-          break;
+        const piece = splitTokenAt(ctx, rest, contentWidth - x, contentWidth);
+        line.push({ text: piece.head, color: token.color });
+        x += ctx.measureText(piece.head).width;
+        rest = piece.rest;
+        if (rest) {
+          visual.push(line);
+          line = [];
+          x = 0;
         }
-        let cut = rest.length - 1;
-        while (cut > 0 && x + ctx.measureText(rest.slice(0, cut)).width > contentWidth) cut--;
-        if (cut === 0) {
-          line.push({ text: rest, color: token.color });
-          rest = "";
-        } else {
-          line.push({ text: rest.slice(0, cut), color: token.color });
-          rest = rest.slice(cut);
-        }
-        visual.push(line);
-        line = [];
-        x = 0;
       }
     }
     visual.push(line.length ? line : [{ text: "", color: COLORS.text }]);
   }
+  return visual;
+}
 
-  const width = Math.ceil(contentWidth) + PAD * 2;
-  const height = Math.ceil(PAD * 2 + visual.length * LINE_HEIGHT - (LINE_HEIGHT - FONT_SIZE));
-  const scale = 2;
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  ctx.scale(scale, scale);
-
+function drawCodeImage(
+  ctx: CanvasRenderingContext2D,
+  visual: Token[][],
+  width: number,
+  height: number,
+): void {
   roundRect(ctx, 0, 0, width, height, RADIUS);
   ctx.fillStyle = "#1e222b";
   ctx.fill();
@@ -752,6 +764,29 @@ export async function codeBlockToImageFile(block: CodeBlock): Promise<File | nul
     }
     y += LINE_HEIGHT;
   }
+}
+
+/** Renders the block as PNG (2x) and returns a File for upload. */
+export async function codeBlockToImageFile(block: CodeBlock): Promise<File | null> {
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  const lines = normalizeLines(block.code);
+  ctx.font = `${FONT_SIZE}px ${FONT_STACK}`;
+  const tokenLines = lines.map((line) => tokenizeLine(line, block.lang));
+  const contentWidth = Math.max(160, Math.min(measureMaxWidth(ctx, tokenLines), MAX_CONTENT));
+  const visual = wrapTokenLines(ctx, tokenLines, contentWidth);
+
+  const width = Math.ceil(contentWidth) + PAD * 2;
+  const height = Math.ceil(PAD * 2 + visual.length * LINE_HEIGHT - (LINE_HEIGHT - FONT_SIZE));
+  const scale = 2;
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  ctx.scale(scale, scale);
+
+  drawCodeImage(ctx, visual, width, height);
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) return null;

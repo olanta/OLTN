@@ -125,54 +125,63 @@ function classifyServerEmojiImgs(root: HTMLElement, urls: ReadonlySet<string>): 
 
 /** Adjusts custom emojis in content: marks server ones and replaces
     shortcodes in plain text with images. */
-export function emojifyInPlace(
-  root: HTMLElement,
+function emojiUrlMap(
   emojis: readonly { shortcode: string; url: string; staticUrl?: string }[],
-): void {
+): Map<string, string> {
   const map = new Map<string, string>();
   for (const emoji of emojis) {
     const url = normalizeEmojiUrl(emoji.url);
     if (url) map.set(emoji.shortcode, url);
   }
+  return map;
+}
 
-  classifyServerEmojiImgs(root, new Set(map.values()));
-
-  if (!map.size) return;
-
+function textNodesWithShortcodes(root: HTMLElement): Text[] {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const textNodes: Text[] = [];
+  const nodes: Text[] = [];
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
-    if (node.nodeValue?.includes(":")) textNodes.push(node);
+    if (node.nodeValue?.includes(":")) nodes.push(node);
   }
+  return nodes;
+}
 
+function replaceShortcodes(node: Text, map: ReadonlyMap<string, string>): void {
+  const text = node.nodeValue ?? "";
   const re = /:([^\s:]+):/g;
-  for (const node of textNodes) {
-    const text = node.nodeValue ?? "";
-    re.lastIndex = 0;
-    if (!re.test(text)) continue;
-    re.lastIndex = 0;
-    const fragment = document.createDocumentFragment();
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text))) {
-      const url = map.get(match[1]);
-      if (!url) continue;
-      if (match.index > lastIndex) {
-        fragment.append(text.slice(lastIndex, match.index));
-      }
-      const img = document.createElement("img");
-      img.className = "emoji";
-      img.src = url;
-      img.alt = `:${match[1]}:`;
-      img.title = `:${match[1]}:`;
-      img.width = 20;
-      img.height = 20;
-      fragment.append(img);
-      lastIndex = match.index + match[0].length;
-    }
-    if (!fragment.childNodes.length) continue;
-    if (lastIndex < text.length) fragment.append(text.slice(lastIndex));
-    node.replaceWith(fragment);
+  if (!re.test(text)) return;
+  re.lastIndex = 0;
+
+  const fragment = document.createDocumentFragment();
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const url = map.get(match[1]);
+    if (!url) continue;
+    if (match.index > lastIndex) fragment.append(text.slice(lastIndex, match.index));
+    const img = document.createElement("img");
+    img.className = "emoji";
+    img.src = url;
+    img.alt = `:${match[1]}:`;
+    img.title = `:${match[1]}:`;
+    img.width = 20;
+    img.height = 20;
+    fragment.append(img);
+    lastIndex = match.index + match[0].length;
   }
+  if (!fragment.childNodes.length) return;
+  if (lastIndex < text.length) fragment.append(text.slice(lastIndex));
+  node.replaceWith(fragment);
+}
+
+/** Adjusts custom emojis in content: marks server ones and replaces
+    shortcodes in plain text with images. */
+export function emojifyInPlace(
+  root: HTMLElement,
+  emojis: readonly { shortcode: string; url: string; staticUrl?: string }[],
+): void {
+  const map = emojiUrlMap(emojis);
+  classifyServerEmojiImgs(root, new Set(map.values()));
+  if (!map.size) return;
+  for (const node of textNodesWithShortcodes(root)) replaceShortcodes(node, map);
 }

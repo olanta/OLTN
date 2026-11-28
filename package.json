@@ -12,7 +12,9 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "icons:check": "node scripts/check-icons.mjs",
-    "format": "oxfmt"
+    "format": "oxfmt",
+    "complexity": "node scripts/complexity.cjs",
+    "complexity:check": "node scripts/complexity.cjs --check --max=15"
   },
   "dependencies": {
     "@fontsource-variable/space-grotesk": "^5.3.0",

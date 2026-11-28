@@ -2,7 +2,7 @@
 # `make publish` builds and pushes the static site to oltnclient.github.io.
 
 .DEFAULT_GOAL := help
-.PHONY: help dev build test typecheck publish
+.PHONY: help dev build test typecheck complexity complexity-check publish
 
 help:
 	@echo "Targets:"
@@ -10,6 +10,8 @@ help:
 	@echo "  make build      typecheck and build into dist/"
 	@echo "  make test       run the full test suite"
 	@echo "  make typecheck  tsc --noEmit"
+	@echo "  make complexity report top functions by cognitive complexity"
+	@echo "  make complexity-check fail above the 15-point budget"
 	@echo "  make publish    build and publish to https://oltnclient.github.io"
 
 dev:
@@ -23,6 +25,12 @@ test:
 
 typecheck:
 	npm run typecheck
+
+complexity:
+	npm run complexity
+
+complexity-check:
+	npm run complexity:check
 
 publish: build
 	node scripts/deploy-pages.mjs

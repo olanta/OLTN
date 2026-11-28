@@ -430,6 +430,198 @@ export function StatusCard(props: StatusCardProps): JSX.Element | null {
   return <StatusCardView outer={outer} {...props} />;
 }
 
+function canQuoteStatus(target: Status, canAct: boolean): boolean {
+  if (!canAct) return false;
+  const approval = target.quoteApproval;
+  if (!approval) return false;
+  if (approval.currentUser === "denied" || approval.currentUser === "unknown") return false;
+  return target.visibility !== "private" && target.visibility !== "direct";
+}
+
+function quoteParts(
+  target: Status,
+  sourceInstance: string,
+): { quoted: Status | null; quoteHref: string | null } {
+  const entity = target.quote;
+  if (entity?.state !== "accepted") return { quoted: null, quoteHref: null };
+  const quoted = "quotedStatus" in entity ? (entity.quotedStatus ?? null) : null;
+  const id = "quotedStatusId" in entity ? entity.quotedStatusId : null;
+  return { quoted, quoteHref: id ? hrefFor.status(id, sourceInstance) : null };
+}
+
+function collectionsOf(target: Status): Collection[] {
+  return (
+    target.taggedCollections ??
+    (target as Status & { tagged_collections?: Collection[] }).tagged_collections ??
+    []
+  );
+}
+
+type StatusFilterResult = NonNullable<Status["filtered"]>[number];
+
+function filterState(
+  target: Status,
+  host: string,
+): { hidden: boolean; warned?: StatusFilterResult } {
+  const filtered = (target.filtered ?? []).filter((entry) => entry.filter);
+  return {
+    hidden: filtered.some(
+      (entry) => entry.filter.filterAction === "hide" && host !== (store.instance?.uri ?? ""),
+    ),
+    warned: filtered.find((entry) => entry.filter.filterAction !== "hide"),
+  };
+}
+
+function actionVisibility(
+  isSelf: boolean,
+  canAct: boolean,
+  sameInstance: boolean,
+  hasPinned: boolean,
+): { edit: boolean; remove: boolean; more: boolean; pin: boolean } {
+  return {
+    edit: isSelf && canAct && sameInstance,
+    remove: isSelf && canAct,
+    more: !isSelf && canAct,
+    pin: isSelf && canAct && hasPinned,
+  };
+}
+
+interface StatusContentProps {
+  target: Status;
+  targetKey: string;
+  sourceInstance: string;
+  canAct: boolean;
+  accountInstance?: string;
+  translation: StatusTranslationState;
+  quoted: Status | null;
+  quoteHref: string | null;
+  collections: Collection[];
+  host: string;
+  cwHidden: boolean;
+}
+
+function StatusContent({
+  target,
+  targetKey,
+  sourceInstance,
+  canAct,
+  accountInstance,
+  translation,
+  quoted,
+  quoteHref,
+  collections,
+  host,
+  cwHidden,
+}: StatusContentProps): JSX.Element | null {
+  if (cwHidden) return null;
+  const displayContent = translation.translated ? translation.translated.content : target.content;
+  return (
+    <>
+      <Content
+        html={displayContent}
+        emojis={target.emojis}
+        class={translation.translated ? "translated" : ""}
+        hideQuoteInline={!!quoted || !!quoteHref}
+      />
+      <StatusTranslationBlock target={target} canAct={canAct} translation={translation} />
+      {quoted ? (
+        <QuotedStatusCard status={quoted} sourceInstance={sourceInstance} />
+      ) : (
+        quoteHref && (
+          <a
+            class="quote-card quote-card-link"
+            href={`#${quoteHref}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Icon name="quote-left-line" size={15} />
+            {t.quotedPost}
+            <Icon name="arrow-right-line" size={14} />
+          </a>
+        )
+      )}
+      <StatusCollections collections={collections} sourceInstance={sourceInstance} />
+      <MediaGrid
+        attachments={target.mediaAttachments}
+        instance={host}
+        sensitive={target.sensitive}
+      />
+      {target.poll && (
+        <PollView
+          poll={target.poll}
+          statusKey={targetKey}
+          canVote={canAct && sourceInstance === accountInstance}
+        />
+      )}
+      {target.card && !target.mediaAttachments.length && <LinkCard card={target.card} />}
+    </>
+  );
+}
+function statusCardClass(compact?: boolean, inThread?: boolean): string {
+  return `status-card ${compact ? "compact" : ""} ${inThread ? "in-thread" : ""}`;
+}
+
+function openOnEnter(event: KeyboardEvent, href: string): void {
+  if (event.key === "Enter") navigate(href);
+}
+
+function FilterWarning({ warned }: { warned: StatusFilterResult | undefined }): JSX.Element | null {
+  if (!warned) return null;
+  return (
+    <div class="filter-warning" onClick={(e) => e.stopPropagation()}>
+      <Icon name="filter-line" size={15} />
+      {t.filterHiddenBy} {warned.filter.title}
+    </div>
+  );
+}
+
+function StatusCardHeader({
+  booster,
+  target,
+  host,
+  compact,
+  openHref,
+  onAuthor,
+  hideHeader,
+  cwOpen,
+  onOpenCw,
+}: {
+  booster: Status | null;
+  target: Status;
+  host: string;
+  compact?: boolean;
+  openHref: string;
+  onAuthor: (event: MouseEvent) => void;
+  hideHeader?: boolean;
+  cwOpen: boolean;
+  onOpenCw: () => void;
+}): JSX.Element {
+  return (
+    <>
+      {booster && (
+        <ReblogLine
+          booster={booster}
+          href={hrefFor.accountById(
+            sourceInstanceFor(statusKeyOf(booster), booster),
+            booster.account.id,
+          )}
+        />
+      )}
+      {!hideHeader && (
+        <Byline
+          target={target}
+          host={host}
+          compact={!!compact}
+          openHref={openHref}
+          onAuthor={onAuthor}
+        />
+      )}
+      {target.spoilerText && (
+        <SpoilerNotice text={target.spoilerText} open={cwOpen} onOpen={onOpenCw} />
+      )}
+    </>
+  );
+}
+
 interface StatusCardViewProps extends StatusCardProps {
   outer: Status;
 }
@@ -456,34 +648,14 @@ function StatusCardView({
   const account = currentAccount();
   const canAct = appState.auth === "authenticated" && !!account;
   const isSelf = !!appState.me && appState.me.id === target.account.id;
-  const quoteApproval = target.quoteApproval;
-  const canQuote =
-    canAct &&
-    !!quoteApproval &&
-    quoteApproval.currentUser !== "denied" &&
-    quoteApproval.currentUser !== "unknown" &&
-    target.visibility !== "private" &&
-    target.visibility !== "direct";
+  const canQuote = canQuoteStatus(target, canAct);
   const targetKey = statusKeyOf(target);
   // The `id` is only valid on the instance that originated the status Ã¢â‚¬â€ for
   // remote/boosted posts this is not the author's host.
   const sourceInstance = sourceInstanceFor(targetKey, target);
   const openHref = hrefFor.status(target.id, sourceInstance);
-  const quoteEntity = target.quote;
-  const quoted =
-    quoteEntity?.state === "accepted" && "quotedStatus" in quoteEntity
-      ? (quoteEntity.quotedStatus ?? null)
-      : null;
-  const quoteHref =
-    quoteEntity?.state === "accepted" &&
-    "quotedStatusId" in quoteEntity &&
-    quoteEntity.quotedStatusId
-      ? hrefFor.status(quoteEntity.quotedStatusId, sourceInstance)
-      : null;
-  const taggedCollections =
-    target.taggedCollections ??
-    (target as Status & { tagged_collections?: Collection[] }).tagged_collections ??
-    [];
+  const { quoted, quoteHref } = quoteParts(target, sourceInstance);
+  const taggedCollections = collectionsOf(target);
 
   /** Status id on the account instance (resolves posts from other instances). */
   const resolveLocalId = async (): Promise<string | null> => {
@@ -545,11 +717,7 @@ function StatusCardView({
     }
   };
 
-  const filtered = (target.filtered ?? []).filter((f) => f.filter);
-  const hidden = filtered.some(
-    (f) => f.filter.filterAction === "hide" && host !== (store.instance?.uri ?? ""),
-  );
-  const warned = filtered.find((f) => f.filter.filterAction !== "hide");
+  const { hidden, warned } = filterState(target, host);
 
   const openStatus = (e: MouseEvent): void => {
     const el = e.target as HTMLElement;
@@ -595,106 +763,63 @@ function StatusCardView({
   };
 
   const cwHidden = !!target.spoilerText && !cwOpen;
-  const displayContent = translation.translated ? translation.translated.content : target.content;
   const blockedAccount = appState.blockedAccounts.includes(target.account.acct);
+  const actions = actionVisibility(
+    isSelf,
+    canAct,
+    sourceInstance === account?.instance,
+    target.pinned != null,
+  );
 
   if (hidden || blockedAccount) return null;
 
   return (
     <>
       <article
-        class={`status-card ${compact ? "compact" : ""} ${inThread ? "in-thread" : ""}`}
+        class={statusCardClass(compact, inThread)}
         data-focusable
         onClick={openStatus}
         tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") navigate(openHref);
-        }}
+        onKeyDown={(e) => openOnEnter(e, openHref)}
       >
-        {booster && (
-          <ReblogLine
-            booster={booster}
-            href={hrefFor.accountById(
-              sourceInstanceFor(statusKeyOf(booster), booster),
-              booster.account.id,
-            )}
-          />
-        )}
+        <StatusCardHeader
+          booster={booster}
+          target={target}
+          host={host}
+          compact={compact}
+          openHref={openHref}
+          onAuthor={openAuthor}
+          hideHeader={hideHeader}
+          cwOpen={cwOpen}
+          onOpenCw={() => setCwOpen(true)}
+        />
 
-        {!hideHeader && (
-          <Byline
-            target={target}
-            host={host}
-            compact={!!compact}
-            openHref={openHref}
-            onAuthor={openAuthor}
-          />
-        )}
+        <StatusContent
+          target={target}
+          targetKey={targetKey}
+          sourceInstance={sourceInstance}
+          canAct={canAct}
+          accountInstance={account?.instance}
+          translation={translation}
+          quoted={quoted}
+          quoteHref={quoteHref}
+          collections={taggedCollections}
+          host={host}
+          cwHidden={cwHidden}
+        />
 
-        {target.spoilerText && (
-          <SpoilerNotice text={target.spoilerText} open={cwOpen} onOpen={() => setCwOpen(true)} />
-        )}
-
-        {!cwHidden && (
-          <>
-            <Content
-              html={displayContent}
-              emojis={target.emojis}
-              class={translation.translated ? "translated" : ""}
-              hideQuoteInline={!!quoted || !!quoteHref}
-            />
-            <StatusTranslationBlock target={target} canAct={canAct} translation={translation} />
-
-            {quoted && <QuotedStatusCard status={quoted} sourceInstance={sourceInstance} />}
-            {!quoted && quoteHref && (
-              <a
-                class="quote-card quote-card-link"
-                href={`#${quoteHref}`}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <Icon name="quote-left-line" size={15} />
-                {t.quotedPost}
-                <Icon name="arrow-right-line" size={14} />
-              </a>
-            )}
-
-            <StatusCollections collections={taggedCollections} sourceInstance={sourceInstance} />
-
-            <MediaGrid
-              attachments={target.mediaAttachments}
-              instance={host}
-              sensitive={target.sensitive}
-            />
-
-            {target.poll && (
-              <PollView
-                poll={target.poll}
-                statusKey={targetKey}
-                canVote={canAct && sourceInstance === account?.instance}
-              />
-            )}
-
-            {target.card && !target.mediaAttachments.length && <LinkCard card={target.card} />}
-          </>
-        )}
-
-        {warned && (
-          <div class="filter-warning" onClick={(e) => e.stopPropagation()}>
-            <Icon name="filter-line" size={15} />
-            {t.filterHiddenBy} {warned.filter.title}
-          </div>
-        )}
+        <FilterWarning warned={warned} />
 
         {showActions && (
           <StatusActionsBar
             target={target}
             canAct={canAct}
-            showEdit={isSelf && canAct && sourceInstance === account?.instance}
-            showDelete={isSelf && canAct}
-            showMore={!isSelf && canAct}
+            showEdit={actions.edit}
+            showDelete={actions.remove}
+            showMore={actions.more}
             showBoost={canBoostStatus(target, appState.me?.id) || target.reblogged === true}
             showQuote={canQuote}
-            showPin={isSelf && canAct && target.pinned != null}
+            showPin={actions.pin}
             pinned={target.pinned === true}
             menuOpen={!!menu.menuPos}
             onReply={reply}

@@ -1,4 +1,4 @@
-import type { JSX } from "preact";
+import type { JSX, RefObject } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { useSnapshot } from "valtio";
 import { t } from "../../i18n/pt-BR";
@@ -8,7 +8,7 @@ import { scrollFeedToTop } from "../../lib/scroll";
 import { snapshotValue } from "../../lib/snapshot";
 import type { Collection, Notification, Status } from "../../api/types";
 import { currentAccount, pushNotification, putStatuses, statusKey, store } from "../../state/store";
-import { useElementVisible, usePageVisible, usePagedFeed } from "../../state/hooks";
+import { useElementVisible, usePageVisible, usePagedFeed, type PagedFeed } from "../../state/hooks";
 import { StatusCard } from "../status/StatusCard";
 import { collectionAccountCount } from "../collections/format";
 import { EmojiText } from "../status/EmojiText";
@@ -120,10 +120,117 @@ function CollectionNotificationCard({
   );
 }
 
+function NotificationGroupCard({
+  group,
+  instance,
+}: {
+  group: Group;
+  instance: string;
+}): JSX.Element {
+  const first = group.items[0];
+  const status = first.status;
+  const collection = "collection" in first ? first.collection : null;
+  const repeated = group.items.length > 1;
+  const time = new Date(first.createdAt);
+  return (
+    <div class={`notif-group type-${group.type}`}>
+      <button
+        type="button"
+        class="notif-head"
+        onClick={() => navigate(hrefFor.accountById(instance, group.account.id))}
+      >
+        <span class="notif-icon">
+          <Icon name={TYPE_ICON[group.type] ?? "notification-line"} size={14} />
+        </span>
+        <Avatar
+          src={group.account.avatar}
+          name={group.account.displayName || group.account.username}
+          size={34}
+        />
+        <span class="notif-text">
+          <strong>
+            <EmojiText
+              text={group.account.displayName || group.account.username}
+              emojis={group.account.emojis}
+            />
+          </strong>{" "}
+          {notificationTypeText(group.type)}
+          {repeated && <span class="notif-count"> +{group.items.length - 1}</span>}
+        </span>
+        <span class="notif-time muted">
+          {time.toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+        </span>
+      </button>
+      {collection && <CollectionNotificationCard collection={collection} instance={instance} />}
+      {status && <StatusCard statusKey={statusKey(status)} compact hideHeader />}
+    </div>
+  );
+}
+
 interface NotificationsFeedProps {
   instance: string;
   mode?: "all" | "mentions";
   refreshKey?: number;
+}
+
+function NotificationsList({
+  feed,
+  groups,
+  instance,
+  rootRef,
+}: {
+  feed: PagedFeed<Notification>;
+  groups: Group[];
+  instance: string;
+  rootRef: RefObject<HTMLDivElement | null>;
+}): JSX.Element {
+  return (
+    <div class="notifications">
+      {feed.queue.length > 0 && (
+        <button
+          type="button"
+          class="updates-pill"
+          onClick={() => {
+            feed.flushQueue();
+            scrollFeedToTop(rootRef.current);
+          }}
+        >
+          <Icon name="arrow-down-line" size={15} />
+          {feed.queue.length} {feed.queue.length === 1 ? t.newNotification : t.newNotifications}
+        </button>
+      )}
+      {groups.map((group) => (
+        <NotificationGroupCard key={group.key} group={group} instance={instance} />
+      ))}
+      {feed.moreError ? (
+        <div class="load-more load-more-error">
+          <span class="muted">{t.errorLoad}</span>
+          <button type="button" class="btn ghost" onClick={feed.loadMore}>
+            <Icon name="refresh-2-line" size={16} />
+            {t.retry}
+          </button>
+        </div>
+      ) : (
+        feed.hasMore && (
+          <div class="load-more">
+            <button
+              type="button"
+              class="btn ghost"
+              disabled={feed.loadingMore}
+              onClick={feed.loadMore}
+            >
+              {feed.loadingMore ? (
+                <span class="spinner" />
+              ) : (
+                <Icon name="dropdown-line" size={16} />
+              )}
+              {feed.loadingMore ? t.loadingMore : t.loadMore}
+            </button>
+          </div>
+        )
+      )}
+    </div>
+  );
 }
 
 export function NotificationsFeed({
@@ -253,90 +360,7 @@ export function NotificationsFeed({
 
   return (
     <div ref={rootRef}>
-      <div class="notifications">
-        {feed.queue.length > 0 && (
-          <button
-            type="button"
-            class="updates-pill"
-            onClick={() => {
-              feed.flushQueue();
-              scrollFeedToTop(rootRef.current);
-            }}
-          >
-            <Icon name="arrow-down-line" size={15} />
-            {feed.queue.length} {feed.queue.length === 1 ? t.newNotification : t.newNotifications}
-          </button>
-        )}
-        {groups.map((group) => {
-          const first = group.items[0];
-          const status = first.status;
-          const collection = "collection" in first ? first.collection : null;
-          const repeated = group.items.length > 1;
-          const time = new Date(first.createdAt);
-          return (
-            <div class={`notif-group type-${group.type}`} key={group.key}>
-              <button
-                type="button"
-                class="notif-head"
-                onClick={() => navigate(hrefFor.accountById(instance, group.account.id))}
-              >
-                <span class="notif-icon">
-                  <Icon name={TYPE_ICON[group.type] ?? "notification-line"} size={14} />
-                </span>
-                <Avatar
-                  src={group.account.avatar}
-                  name={group.account.displayName || group.account.username}
-                  size={34}
-                />
-                <span class="notif-text">
-                  <strong>
-                    <EmojiText
-                      text={group.account.displayName || group.account.username}
-                      emojis={group.account.emojis}
-                    />
-                  </strong>{" "}
-                  {notificationTypeText(group.type)}
-                  {repeated && <span class="notif-count"> +{group.items.length - 1}</span>}
-                </span>
-                <span class="notif-time muted">
-                  {time.toLocaleDateString(undefined, { day: "numeric", month: "short" })}
-                </span>
-              </button>
-              {collection && (
-                <CollectionNotificationCard collection={collection} instance={instance} />
-              )}
-              {status && <StatusCard statusKey={statusKey(status)} compact hideHeader />}
-            </div>
-          );
-        })}
-        {feed.moreError ? (
-          <div class="load-more load-more-error">
-            <span class="muted">{t.errorLoad}</span>
-            <button type="button" class="btn ghost" onClick={feed.loadMore}>
-              <Icon name="refresh-2-line" size={16} />
-              {t.retry}
-            </button>
-          </div>
-        ) : (
-          feed.hasMore && (
-            <div class="load-more">
-              <button
-                type="button"
-                class="btn ghost"
-                disabled={feed.loadingMore}
-                onClick={feed.loadMore}
-              >
-                {feed.loadingMore ? (
-                  <span class="spinner" />
-                ) : (
-                  <Icon name="dropdown-line" size={16} />
-                )}
-                {feed.loadingMore ? t.loadingMore : t.loadMore}
-              </button>
-            </div>
-          )
-        )}
-      </div>
+      <NotificationsList feed={feed} groups={groups} instance={instance} rootRef={rootRef} />
     </div>
   );
 }

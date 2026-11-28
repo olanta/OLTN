@@ -81,6 +81,28 @@ function photoshopIptc(bytes: Uint8Array, start: number, length: number): string
   return null;
 }
 
+function hasExifPrefix(bytes: Uint8Array, payload: number): boolean {
+  return (
+    bytes[payload] === 0x45 &&
+    bytes[payload + 1] === 0x78 &&
+    bytes[payload + 2] === 0x69 &&
+    bytes[payload + 3] === 0x66
+  );
+}
+
+function pngTextChunk(
+  bytes: Uint8Array,
+  dataStart: number,
+  size: number,
+): { keyword: string; text: string } | null {
+  let end = dataStart;
+  const limit = Math.min(dataStart + size, bytes.length);
+  while (end < limit && bytes[end] !== 0) end++;
+  const keyword = String.fromCharCode(...bytes.subarray(dataStart, end));
+  const text = decodeText(bytes, end + 1, limit - (end + 1));
+  return text ? { keyword, text } : null;
+}
+
 function jpegCaption(bytes: Uint8Array): string | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let exif: string | null = null;
@@ -91,13 +113,9 @@ function jpegCaption(bytes: Uint8Array): string | null {
     if (marker === 0xda || marker === 0xd9) break;
     const length = view.getUint16(offset + 2);
     const payload = offset + 4;
-    const isExif =
-      marker === 0xe1 &&
-      bytes[payload] === 0x45 &&
-      bytes[payload + 1] === 0x78 &&
-      bytes[payload + 2] === 0x69 &&
-      bytes[payload + 3] === 0x66;
-    if (isExif && !exif) exif = exifDescription(bytes, payload + 6);
+    if (marker === 0xe1 && !exif && hasExifPrefix(bytes, payload)) {
+      exif = exifDescription(bytes, payload + 6);
+    }
     if (marker === 0xed && !iptc) iptc = photoshopIptc(bytes, payload + 14, length - 16);
     offset += 2 + length;
   }
@@ -118,13 +136,9 @@ function pngCaption(bytes: Uint8Array): string | null {
     );
     const dataStart = offset + 8;
     if (type === "tEXt") {
-      let end = dataStart;
-      const limit = Math.min(dataStart + size, bytes.length);
-      while (end < limit && bytes[end] !== 0) end++;
-      const keyword = String.fromCharCode(...bytes.subarray(dataStart, end));
-      const text = decodeText(bytes, end + 1, limit - (end + 1));
-      if (keyword === "Description" && text && !description) description = text;
-      if (keyword === "Title" && text && !title) title = text;
+      const entry = pngTextChunk(bytes, dataStart, size);
+      if (entry?.keyword === "Description" && !description) description = entry.text;
+      if (entry?.keyword === "Title" && !title) title = entry.text;
     }
     offset = dataStart + size + 4;
   }

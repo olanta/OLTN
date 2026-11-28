@@ -15,6 +15,73 @@ import { beginAccountReconnect } from "../../state/boot";
 import { currentAccount, toast } from "../../state/store";
 import { Icon } from "../ui/Icon";
 
+async function loadPushState(
+  account: NonNullable<ReturnType<typeof currentAccount>>,
+): Promise<{ enabled: boolean; needsAuth: boolean }> {
+  let needsAuth = false;
+  try {
+    await preparePush(account);
+  } catch (err) {
+    needsAuth = err instanceof PushError && err.kind === "scope";
+  }
+  let enabled = false;
+  try {
+    enabled = await isPushEnabled(account);
+  } catch {
+    /* keep disabled */
+  }
+  return { enabled, needsAuth };
+}
+
+function PushBody({
+  support,
+  needsAuth,
+  enabled,
+  permission,
+  checking,
+  busy,
+  reconnecting,
+  onReconnect,
+  onToggle,
+}: {
+  support: PushSupport;
+  needsAuth: boolean;
+  enabled: boolean;
+  permission: NotificationPermission;
+  checking: boolean;
+  busy: boolean;
+  reconnecting: boolean;
+  onReconnect: () => void;
+  onToggle: () => void;
+}): JSX.Element {
+  if (support !== "supported") {
+    return <p class="muted">{support === "insecure" ? t.pushInsecure : t.pushUnsupported}</p>;
+  }
+  if (needsAuth) {
+    return (
+      <>
+        <p class="muted">{t.pushScopeError}</p>
+        <button type="button" class="btn primary" disabled={reconnecting} onClick={onReconnect}>
+          {reconnecting ? <span class="spinner" /> : <Icon name="refresh-2-line" size={16} />}
+          {t.pushReconnect}
+        </button>
+      </>
+    );
+  }
+  return (
+    <>
+      <div class="setting-row">
+        <span>{enabled ? t.pushEnabled : t.pushDisabled}</span>
+        <button type="button" class="btn" disabled={busy || checking} onClick={onToggle}>
+          {busy ? <span class="spinner" /> : <Icon name="notification-line" size={16} />}
+          {enabled ? t.pushDisable : t.pushEnable}
+        </button>
+      </div>
+      {permission === "denied" && <p class="muted">{t.pushPermissionDenied}</p>}
+    </>
+  );
+}
+
 export function PushSettings(): JSX.Element | null {
   const account = currentAccount();
   const [support, setSupport] = useState<PushSupport>("unsupported");
@@ -35,25 +102,14 @@ export function PushSettings(): JSX.Element | null {
     }
     let cancelled = false;
     setChecking(true);
-    void isPushEnabled(account)
-      .then((value) => {
-        if (!cancelled) setEnabled(value);
+    void loadPushState(account)
+      .then((state) => {
+        if (cancelled) return;
+        setEnabled(state.enabled);
+        setNeedsAuth(state.needsAuth);
       })
-      .catch(() => {})
       .finally(() => {
         if (!cancelled) setChecking(false);
-      });
-    void preparePush(account)
-      .catch((err) => {
-        if (!cancelled && err instanceof PushError && err.kind === "scope") setNeedsAuth(true);
-      })
-      .then(() => {
-        if (cancelled) return;
-        void isPushEnabled(account)
-          .then((value) => {
-            if (!cancelled) setEnabled(value);
-          })
-          .catch(() => {});
       });
     return () => {
       cancelled = true;
@@ -97,40 +153,17 @@ export function PushSettings(): JSX.Element | null {
   return (
     <section class="settings-section">
       <h2 class="section-title">{t.pushNotifications}</h2>
-      {support === "supported" ? (
-        needsAuth ? (
-          <>
-            <p class="muted">{t.pushScopeError}</p>
-            <button
-              type="button"
-              class="btn primary"
-              disabled={reconnecting}
-              onClick={() => void reconnect()}
-            >
-              {reconnecting ? <span class="spinner" /> : <Icon name="refresh-2-line" size={16} />}
-              {t.pushReconnect}
-            </button>
-          </>
-        ) : (
-          <>
-            <div class="setting-row">
-              <span>{enabled ? t.pushEnabled : t.pushDisabled}</span>
-              <button
-                type="button"
-                class="btn"
-                disabled={busy || checking}
-                onClick={() => void toggle()}
-              >
-                {busy ? <span class="spinner" /> : <Icon name="notification-line" size={16} />}
-                {enabled ? t.pushDisable : t.pushEnable}
-              </button>
-            </div>
-            {permission === "denied" && <p class="muted">{t.pushPermissionDenied}</p>}
-          </>
-        )
-      ) : (
-        <p class="muted">{support === "insecure" ? t.pushInsecure : t.pushUnsupported}</p>
-      )}
+      <PushBody
+        support={support}
+        needsAuth={needsAuth}
+        enabled={enabled}
+        permission={permission}
+        checking={checking}
+        busy={busy}
+        reconnecting={reconnecting}
+        onReconnect={() => void reconnect()}
+        onToggle={() => void toggle()}
+      />
     </section>
   );
 }

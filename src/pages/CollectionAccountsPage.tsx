@@ -58,6 +58,61 @@ function Notice({
   );
 }
 
+function manageNotice(status: ManageStatus, error: unknown): { title: string; message: string } {
+  if (status === "unsupported") {
+    return { title: t.collectionsUnavailable, message: t.collectionFormUnavailable };
+  }
+  if (status === "forbidden") {
+    return { title: t.collectionEditForbidden, message: t.collectionEditForbiddenHint };
+  }
+  return {
+    title: httpStatusOf(error) === 404 ? t.collectionNotFound : t.collectionLoadError,
+    message: userMessageForError(error, t.collectionLoadError),
+  };
+}
+
+function CollectionSearchResult({
+  candidate,
+  busy,
+  onAdd,
+}: {
+  candidate: Account;
+  busy: boolean;
+  onAdd: () => void;
+}): JSX.Element {
+  const policy = collectionAccountPolicy(candidate);
+  const disabled = !canAddToCollection(candidate) || busy;
+  return (
+    <button
+      type="button"
+      role="option"
+      class="collection-search-result"
+      disabled={disabled}
+      onClick={onAdd}
+    >
+      <Avatar src={candidate.avatar} name={candidate.displayName || candidate.username} size={32} />
+      <span class="row-main">
+        <span class="row-title">
+          <EmojiText text={candidate.displayName || candidate.username} emojis={candidate.emojis} />
+        </span>
+        <span class="row-sub">@{candidate.acct}</span>
+      </span>
+      <span class={`collection-policy ${policy}`}>
+        {busy ? (
+          <span class="spinner" />
+        ) : policy === "denied" || policy === "unknown" ? (
+          t.collectionCannotAdd
+        ) : (
+          <>
+            <Icon name="plus-line" size={16} />
+            {policy === "manual" ? t.collectionNeedsApproval : t.collectionAddAccount}
+          </>
+        )}
+      </span>
+    </button>
+  );
+}
+
 export function CollectionAccountsPage({ params }: Props): JSX.Element {
   const appState = useAppState();
   const viewer = currentAccount();
@@ -171,15 +226,7 @@ export function CollectionAccountsPage({ params }: Props): JSX.Element {
   }
 
   if (status !== "ready" || !data) {
-    const notice =
-      status === "unsupported"
-        ? { title: t.collectionsUnavailable, message: t.collectionFormUnavailable }
-        : status === "forbidden"
-          ? { title: t.collectionEditForbidden, message: t.collectionEditForbiddenHint }
-          : {
-              title: httpStatusOf(loadError) === 404 ? t.collectionNotFound : t.collectionLoadError,
-              message: userMessageForError(loadError, t.collectionLoadError),
-            };
+    const notice = manageNotice(status, loadError);
     return (
       <PageShell title={title} showBack>
         <Notice
@@ -242,49 +289,14 @@ export function CollectionAccountsPage({ params }: Props): JSX.Element {
                   <span class="spinner" />
                 </div>
               ) : (
-                search.accounts.map((candidate) => {
-                  const policy = collectionAccountPolicy(candidate);
-                  const disabled = !canAddToCollection(candidate) || busyAny;
-                  return (
-                    <button
-                      key={candidate.id}
-                      type="button"
-                      role="option"
-                      class="collection-search-result"
-                      disabled={disabled}
-                      onClick={() => void addAccount(candidate)}
-                    >
-                      <Avatar
-                        src={candidate.avatar}
-                        name={candidate.displayName || candidate.username}
-                        size={32}
-                      />
-                      <span class="row-main">
-                        <span class="row-title">
-                          <EmojiText
-                            text={candidate.displayName || candidate.username}
-                            emojis={candidate.emojis}
-                          />
-                        </span>
-                        <span class="row-sub">@{candidate.acct}</span>
-                      </span>
-                      <span class={`collection-policy ${policy}`}>
-                        {busy === candidate.id ? (
-                          <span class="spinner" />
-                        ) : policy === "denied" || policy === "unknown" ? (
-                          t.collectionCannotAdd
-                        ) : (
-                          <>
-                            <Icon name="plus-line" size={16} />
-                            {policy === "manual"
-                              ? t.collectionNeedsApproval
-                              : t.collectionAddAccount}
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })
+                search.accounts.map((candidate) => (
+                  <CollectionSearchResult
+                    key={candidate.id}
+                    candidate={candidate}
+                    busy={busy === candidate.id}
+                    onAdd={() => void addAccount(candidate)}
+                  />
+                ))
               )}
             </div>
           )}

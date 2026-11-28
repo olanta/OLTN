@@ -141,6 +141,67 @@ function publishedMessage(kind: PublishExecution["kind"], isEdit: boolean): stri
   return isEdit ? t.saved : t.post;
 }
 
+function threadPartCount(text: string, charLimit: number, isEdit: boolean): number {
+  if (isEdit || text.trim().length <= charLimit) return 1;
+  return splitThreadText(text.trim(), charLimit).length;
+}
+
+function canSubmitDraft({
+  busy,
+  contextReady,
+  uploading,
+  describingId,
+  text,
+  mediaCount,
+  isEdit,
+  remaining,
+  pollReady,
+  scheduleDate,
+  scheduleValid,
+  scheduleBlocked,
+}: {
+  busy: boolean;
+  contextReady: boolean;
+  uploading: boolean;
+  describingId: string | null;
+  text: string;
+  mediaCount: number;
+  isEdit: boolean;
+  remaining: number;
+  pollReady: boolean;
+  scheduleDate: Date | null;
+  scheduleValid: boolean;
+  scheduleBlocked: boolean;
+}): boolean {
+  return (
+    !busy &&
+    contextReady &&
+    !uploading &&
+    !describingId &&
+    (text.trim().length > 0 || mediaCount > 0) &&
+    (isEdit || remaining >= 0) &&
+    pollReady &&
+    (!scheduleDate || (scheduleValid && !scheduleBlocked))
+  );
+}
+
+function ComposeCount({
+  remaining,
+  threadParts,
+}: {
+  remaining: number;
+  threadParts: number;
+}): JSX.Element {
+  return (
+    <span
+      class={`char-count ${remaining < 0 ? "over" : ""}`}
+      title={remaining < 0 ? t.threadAutoHint : t.charLeft}
+    >
+      {remaining < 0 ? `${threadParts} ${t.threadCount}` : remaining}
+    </span>
+  );
+}
+
 export function ComposeSheet(): JSX.Element | null {
   const intent = useSnapshot(store).ui.compose;
   if (!intent) return null;
@@ -380,22 +441,26 @@ function ComposeInner({ intent }: { intent: ComposeIntent }): JSX.Element {
   const quoteRestricted = visibility === "private" || visibility === "direct";
   const canPoll = !media.length && !uploader.uploading;
   const pollReady = !poll || poll.options.every((o) => o.trim());
-  const threadParts =
-    !isEdit && text.trim().length > charLimit ? splitThreadText(text.trim(), charLimit).length : 1;
+  const threadParts = threadPartCount(text, charLimit, isEdit);
   const {
     date: scheduleDate,
     valid: scheduleValid,
     blocked: scheduleBlocked,
   } = scheduleState(scheduledAt, isEdit, threadParts);
-  const canSubmit =
-    !busy &&
-    contextReady &&
-    !uploader.uploading &&
-    !describingId &&
-    (text.trim().length > 0 || media.length > 0) &&
-    (isEdit || remaining >= 0) &&
-    pollReady &&
-    (!scheduleDate || (scheduleValid && !scheduleBlocked));
+  const canSubmit = canSubmitDraft({
+    busy,
+    contextReady,
+    uploading: !!uploader.uploading,
+    describingId,
+    text,
+    mediaCount: media.length,
+    isEdit,
+    remaining,
+    pollReady,
+    scheduleDate,
+    scheduleValid,
+    scheduleBlocked,
+  });
 
   const closeCompose = (): void => {
     if (intent.mode === "new" && !(prefill && text === prefill && !spoiler)) {
@@ -462,14 +527,7 @@ function ComposeInner({ intent }: { intent: ComposeIntent }): JSX.Element {
       onClose={closeCompose}
       draggable
       class="compose-sheet"
-      headerActions={
-        <span
-          class={`char-count ${remaining < 0 ? "over" : ""}`}
-          title={remaining < 0 ? t.threadAutoHint : t.charLeft}
-        >
-          {remaining < 0 ? `${threadParts} ${t.threadCount}` : remaining}
-        </span>
-      }
+      headerActions={<ComposeCount remaining={remaining} threadParts={threadParts} />}
       footer={
         <ComposeToolbar
           fileRef={fileRef}

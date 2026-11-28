@@ -1,6 +1,6 @@
 import type { JSX } from "preact";
 import { useCallback, useEffect, useState } from "preact/hooks";
-import type { Account, Relationship, Status } from "../api/types";
+import type { Account, AccountMeta, Relationship, Status } from "../api/types";
 import { t } from "../i18n/pt-BR";
 import {
   accountRouteTarget,
@@ -46,6 +46,42 @@ function tabFromQuery(query?: URLSearchParams): Tab {
   return value && ACCOUNT_TABS.has(value) ? value : "posts";
 }
 
+async function resolveProfile(
+  client: ReturnType<typeof clientFor>["client"],
+  target: ReturnType<typeof accountRouteTarget>,
+): Promise<Account> {
+  return "acct" in target
+    ? client.v1.accounts.lookup({ acct: target.acct })
+    : client.v1.accounts.$select(target.id).fetch();
+}
+
+async function resolveLocalRelationship(
+  me: AccountMeta,
+  instance: string,
+  account: Account,
+): Promise<{ id: string; relationship: Relationship | null } | null> {
+  const local = clientFor(me.instance).client;
+  const id = await localAccountId(local, me.instance, account, instance);
+  if (!id) return null;
+  const relationships = await local.v1.accounts.relationships.fetch({ id: [id] });
+  return { id, relationship: relationships[0] ?? null };
+}
+
+async function redirectToLocalProfile(
+  me: AccountMeta | null,
+  instance: string,
+  target: ReturnType<typeof accountRouteTarget>,
+): Promise<boolean> {
+  if (!me || me.instance === instance || !("acct" in target)) return false;
+  const local = await resolveAccountHandle(
+    clientFor(me.instance).client,
+    target.acct.includes("@") ? target.acct : `${target.acct}@${instance}`,
+  );
+  if (!local) return false;
+  navigate(hrefFor.accountById(me.instance, local.id), { replace: true });
+  return true;
+}
+
 /** Loads the account, the viewer relationship and exposes the follow toggle. */
 function useAccountProfile(instance: string, rawId: string) {
   const [account, setAccount] = useState<Account | null>(null);
@@ -63,43 +99,22 @@ function useAccountProfile(instance: string, rawId: string) {
     const target = accountRouteTarget(rawId);
     let redirected = false;
     try {
-      const resolved =
-        "acct" in target
-          ? await client.v1.accounts.lookup({ acct: target.acct })
-          : await client.v1.accounts.$select(target.id).fetch();
+      const resolved = await resolveProfile(client, target);
       setAccount(resolved);
-      // The relationship lives on the account's instance; the profile may have
-      // been loaded from another one, so resolve the local id first.
       if (!me) {
         setLocalId(null);
         setRelationship(null);
         return;
       }
-      const local = clientFor(me.instance).client;
-      const resolvedLocalId = await localAccountId(local, me.instance, resolved, instance);
-      setLocalId(resolvedLocalId);
-      if (!resolvedLocalId) {
-        setRelationship(null);
-        return;
-      }
-      const rel = await local.v1.accounts.relationships.fetch({ id: [resolvedLocalId] });
-      setRelationship(rel[0] ?? null);
+      const local = await resolveLocalRelationship(me, instance, resolved);
+      setLocalId(local?.id ?? null);
+      setRelationship(local?.relationship ?? null);
     } catch (err) {
       // Some instances keep the public API behind auth. When the viewer belongs
       // to another instance, resolve the handle locally and open the profile by
       // the id that is valid there instead of failing on the remote API.
-      if (me && me.instance !== instance && "acct" in target) {
-        const local = await resolveAccountHandle(
-          clientFor(me.instance).client,
-          target.acct.includes("@") ? target.acct : `${target.acct}@${instance}`,
-        );
-        if (local) {
-          redirected = true;
-          navigate(hrefFor.accountById(me.instance, local.id), { replace: true });
-          return;
-        }
-      }
-      setError(err);
+      redirected = await redirectToLocalProfile(me, instance, target);
+      if (!redirected) setError(err);
     } finally {
       if (!redirected) setLoading(false);
     }
@@ -366,6 +381,22 @@ function AccountTabBody({
   );
 }
 
+function accountPageFlags(
+  appState: ReturnType<typeof useAppState>,
+  account: Account | null,
+  instance: string,
+  collectionsSupported: boolean | null,
+): { isSelf: boolean; showFeatured: boolean; canMention: boolean; mentionAcct: string } {
+  const isSelf =
+    !!appState.me && !!account && appState.me.id === account.id && isOwnInstance(instance);
+  return {
+    isSelf,
+    showFeatured: collectionsSupported === true && !!account && account.showFeatured !== false,
+    canMention: appState.auth === "authenticated" && !!account && !isSelf,
+    mentionAcct: account ? mentionHandleFor(account, instance, currentAccount()?.instance) : "",
+  };
+}
+
 export function AccountPage({ params, query }: Props): JSX.Element {
   const instance = params.instance ?? "";
   const router = useRouter();
@@ -391,13 +422,12 @@ export function AccountPage({ params, query }: Props): JSX.Element {
   );
 
   const collectionsSupported = useCollectionsSupport(instance);
-  const isSelf =
-    !!appState.me && !!account && appState.me.id === account.id && isOwnInstance(instance);
-  const showFeatured = collectionsSupported === true && !!account && account.showFeatured !== false;
-  const canMention = appState.auth === "authenticated" && !!account && !isSelf;
-  const mentionAcct = account
-    ? mentionHandleFor(account, instance, currentAccount()?.instance)
-    : "";
+  const { isSelf, showFeatured, canMention, mentionAcct } = accountPageFlags(
+    appState,
+    account,
+    instance,
+    collectionsSupported,
+  );
 
   useEffect(() => {
     if (account && tab === "featured" && collectionsSupported !== null && !showFeatured) {

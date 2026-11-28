@@ -544,6 +544,54 @@ export function rankDiscoverCandidates(
     .map((candidate) => candidate.account);
 }
 
+function collectSearchHits(
+  candidates: Map<string, DiscoverCandidate>,
+  accounts: readonly Account[],
+): void {
+  for (const account of accounts) {
+    if (isUnavailable(account)) continue;
+    candidateFor(candidates, account).searchHits += 1;
+  }
+}
+
+function collectTagHits(
+  candidates: Map<string, DiscoverCandidate>,
+  statuses: readonly Status[],
+): void {
+  for (const status of statuses) {
+    const author = status.reblog?.account ?? status.account;
+    if (!author || isUnavailable(author)) continue;
+    const candidate = candidateFor(candidates, author);
+    candidate.tagHits += 1;
+    const createdAt = Date.parse(status.createdAt);
+    if (Number.isFinite(createdAt)) {
+      candidate.lastSeen = Math.max(candidate.lastSeen, createdAt);
+    }
+  }
+}
+
+function collectDiscoverResults(
+  candidates: Map<string, DiscoverCandidate>,
+  settled: PromiseSettledResult<
+    | { type: "search"; result: Awaited<ReturnType<RestClient["v2"]["search"]["list"]>> }
+    | { type: "tag"; result: unknown }
+  >[],
+): number {
+  let failed = 0;
+  for (const entry of settled) {
+    if (entry.status === "rejected") {
+      failed += 1;
+      continue;
+    }
+    if (entry.value.type === "search") {
+      collectSearchHits(candidates, entry.value.result.accounts);
+    } else {
+      collectTagHits(candidates, entry.value.result as Status[]);
+    }
+  }
+  return failed;
+}
+
 async function loadDiscoverAccounts(
   client: RestClient,
   category: DiscoverCategory,
@@ -563,42 +611,14 @@ async function loadDiscoverAccounts(
   ];
   const settled = await Promise.allSettled(requests);
   const candidates = new Map<string, DiscoverCandidate>();
-  let failed = 0;
-
-  for (const entry of settled) {
-    if (entry.status === "rejected") {
-      failed += 1;
-      continue;
-    }
-    if (entry.value.type === "search") {
-      for (const account of entry.value.result.accounts) {
-        if (isUnavailable(account)) continue;
-        candidateFor(candidates, account).searchHits += 1;
-      }
-    } else {
-      for (const status of entry.value.result as Status[]) {
-        const author = status.reblog?.account ?? status.account;
-        if (!author || isUnavailable(author)) continue;
-        const candidate = candidateFor(candidates, author);
-        candidate.tagHits += 1;
-        const createdAt = Date.parse(status.createdAt);
-        if (Number.isFinite(createdAt)) {
-          candidate.lastSeen = Math.max(candidate.lastSeen, createdAt);
-        }
-      }
-    }
-  }
-
-  if (failed === settled.length) {
-    throw new Error("discover_failed");
-  }
+  const failed = collectDiscoverResults(candidates, settled);
+  if (failed === settled.length) throw new Error("discover_failed");
 
   const filtered = [...candidates.values()].filter(
     (candidate) => candidate.account.id !== viewerId,
   );
   return rankDiscoverCandidates(filtered, category, now);
 }
-
 /** Fetches a category directory, reusing an in-memory cache per instance. */
 export async function discoverAccounts(
   client: RestClient,

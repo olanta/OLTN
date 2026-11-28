@@ -91,33 +91,46 @@ interface GiphyPayload {
   pagination?: { offset?: number; count?: number; total_count?: number };
 }
 
+function previewImage(images: Record<string, GiphyImage>): GiphyImage | undefined {
+  if (images.fixed_height_small?.url) return images.fixed_height_small;
+  return images.fixed_height_downsampled?.url
+    ? images.fixed_height_downsampled
+    : images.fixed_height;
+}
+
+function normalizedSize(preview: GiphyImage): { width: number; height: number } {
+  let width = Number(preview.width) || 0;
+  let height = Number(preview.height) || 0;
+  if (height > 100) {
+    width = Math.round((width / height) * 100);
+    height = 100;
+  }
+  return { width, height };
+}
+
+function toGifResult(gif: GiphyItem): GifResult | null {
+  const images = gif.images ?? {};
+  const preview = previewImage(images);
+  const original = images.original ?? preview;
+  if (!gif.id || !preview?.url || !original?.url) return null;
+  const { width, height } = normalizedSize(preview);
+  return {
+    id: gif.id,
+    url: stripQuery(original.url),
+    preview: stripQuery(preview.url),
+    previewWebp: preview.webp ? stripQuery(preview.webp) : undefined,
+    width,
+    height,
+    alt: gif.alt_text || gif.title || "GIF",
+  };
+}
+
 export function parseGiphyPage(data: unknown): GiphyPage {
   const payload = (data ?? {}) as GiphyPayload;
   const items: GifResult[] = [];
   for (const gif of payload.data ?? []) {
-    const images = gif.images ?? {};
-    const previewImage = images.fixed_height_small?.url
-      ? images.fixed_height_small
-      : images.fixed_height_downsampled?.url
-        ? images.fixed_height_downsampled
-        : images.fixed_height;
-    const original = images.original ?? previewImage;
-    if (!gif.id || !previewImage?.url || !original?.url) continue;
-    let width = Number(previewImage.width) || 0;
-    let height = Number(previewImage.height) || 0;
-    if (height > 100) {
-      width = Math.round((width / height) * 100);
-      height = 100;
-    }
-    items.push({
-      id: gif.id,
-      url: stripQuery(original.url),
-      preview: stripQuery(previewImage.url),
-      previewWebp: previewImage.webp ? stripQuery(previewImage.webp) : undefined,
-      width,
-      height,
-      alt: gif.alt_text || gif.title || "GIF",
-    });
+    const item = toGifResult(gif);
+    if (item) items.push(item);
   }
   const pagination = payload.pagination ?? {};
   return {

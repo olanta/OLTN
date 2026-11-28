@@ -1,5 +1,6 @@
 import type {
   AccountMeta,
+  CleanupCursor,
   FilterAction,
   FilterContext,
   FloatRect,
@@ -246,6 +247,57 @@ function newsletterSourcesOf(value: unknown): NewsletterSource[] | undefined {
   return sources;
 }
 
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, Math.round(value))
+    : undefined;
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry): entry is string => typeof entry === "string").slice(0, 100);
+}
+
+function sanitizeCleanupPrefs(value: Record<string, unknown>, prefs: AccountPrefs): void {
+  if (value.cleanup !== undefined) prefs.cleanup = normalizeCleanupPolicy(value.cleanup);
+  const lastRun = positiveInt(value.cleanupLastRun);
+  if (lastRun !== undefined) prefs.cleanupLastRun = lastRun;
+  const rateLimited = positiveInt(value.cleanupRateLimitedUntil);
+  if (rateLimited !== undefined) prefs.cleanupRateLimitedUntil = rateLimited;
+  const inspected = positiveInt(value.cleanupInspectedThrough);
+  if (inspected !== undefined) prefs.cleanupInspectedThrough = inspected;
+  if (typeof value.cleanupResumePending === "boolean") {
+    prefs.cleanupResumePending = value.cleanupResumePending;
+  }
+  if (isRecord(value.cleanupCursor)) {
+    const cursor = sanitizeCleanupCursor(value.cleanupCursor);
+    if (cursor) prefs.cleanupCursor = cursor;
+  }
+}
+
+function sanitizeCleanupCursor(value: Record<string, unknown>): CleanupCursor | undefined {
+  const maxId = value.maxId;
+  const cutoff = positiveInt(value.cutoff);
+  const floor = positiveInt(value.floor);
+  if (typeof maxId !== "string" || cutoff === undefined || floor === undefined) return undefined;
+  return { maxId, cutoff, floor };
+}
+
+function sanitizeLayoutPrefs(value: Record<string, unknown>, prefs: AccountPrefs): void {
+  const width = positiveInt(value.accountWidth);
+  if (width !== undefined) prefs.accountWidth = width;
+  const order = stringList(value.columnOrder);
+  if (order) prefs.columnOrder = order;
+  const widths = numberMap(value.columnWidths);
+  if (Object.keys(widths).length) prefs.columnWidths = widths;
+  const floats = rectMap(value.floats);
+  if (Object.keys(floats).length) prefs.floats = floats;
+  const floatOrder = stringList(value.floatOrder);
+  if (floatOrder) prefs.floatOrder = floatOrder;
+  const colors = colorMap(value.colors);
+  if (Object.keys(colors).length) prefs.colors = colors;
+}
+
 /** Keeps only known preference fields and valid shortcut shapes. */
 export function sanitizePrefs(value: unknown): AccountPrefs {
   const prefs: AccountPrefs = { shortcuts: [] };
@@ -256,62 +308,10 @@ export function sanitizePrefs(value: unknown): AccountPrefs {
       .filter((shortcut): shortcut is Shortcut => shortcut !== null)
       .slice(0, 200);
   }
-  if (typeof value.accountWidth === "number" && Number.isFinite(value.accountWidth)) {
-    prefs.accountWidth = Math.max(0, Math.round(value.accountWidth));
-  }
-  if (Array.isArray(value.columnOrder)) {
-    prefs.columnOrder = value.columnOrder
-      .filter((entry): entry is string => typeof entry === "string")
-      .slice(0, 100);
-  }
-  const widths = numberMap(value.columnWidths);
-  if (Object.keys(widths).length) prefs.columnWidths = widths;
-  const floats = rectMap(value.floats);
-  if (Object.keys(floats).length) prefs.floats = floats;
-  if (Array.isArray(value.floatOrder)) {
-    prefs.floatOrder = value.floatOrder
-      .filter((entry): entry is string => typeof entry === "string")
-      .slice(0, 100);
-  }
-  const colors = colorMap(value.colors);
-  if (Object.keys(colors).length) prefs.colors = colors;
+  sanitizeLayoutPrefs(value, prefs);
   const sources = newsletterSourcesOf(value.newsletterSources);
   if (sources) prefs.newsletterSources = sources;
-  if (value.cleanup !== undefined) prefs.cleanup = normalizeCleanupPolicy(value.cleanup);
-  if (typeof value.cleanupLastRun === "number" && Number.isFinite(value.cleanupLastRun)) {
-    prefs.cleanupLastRun = Math.max(0, Math.round(value.cleanupLastRun));
-  }
-  if (
-    typeof value.cleanupRateLimitedUntil === "number" &&
-    Number.isFinite(value.cleanupRateLimitedUntil)
-  ) {
-    prefs.cleanupRateLimitedUntil = Math.max(0, Math.round(value.cleanupRateLimitedUntil));
-  }
-  if (typeof value.cleanupResumePending === "boolean") {
-    prefs.cleanupResumePending = value.cleanupResumePending;
-  }
-  if (
-    typeof value.cleanupInspectedThrough === "number" &&
-    Number.isFinite(value.cleanupInspectedThrough)
-  ) {
-    prefs.cleanupInspectedThrough = Math.max(0, Math.round(value.cleanupInspectedThrough));
-  }
-  if (isRecord(value.cleanupCursor)) {
-    const { maxId, cutoff, floor } = value.cleanupCursor;
-    if (
-      typeof maxId === "string" &&
-      typeof cutoff === "number" &&
-      Number.isFinite(cutoff) &&
-      typeof floor === "number" &&
-      Number.isFinite(floor)
-    ) {
-      prefs.cleanupCursor = {
-        maxId,
-        cutoff: Math.max(0, Math.round(cutoff)),
-        floor: Math.max(0, Math.round(floor)),
-      };
-    }
-  }
+  sanitizeCleanupPrefs(value, prefs);
   return prefs;
 }
 
@@ -330,38 +330,46 @@ export function sanitizeLists(value: unknown, instance: string): BackupList[] {
   return lists;
 }
 
+function filterContexts(value: unknown): FilterContext[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string" && FILTER_CONTEXTS.has(item))
+    .slice(0, 5) as FilterContext[];
+}
+
+function filterKeywords(value: unknown): BackupFilterKeyword[] {
+  if (!Array.isArray(value)) return [];
+  const keywords: BackupFilterKeyword[] = [];
+  for (const keyword of value.slice(0, LIMITS.filterKeywords)) {
+    if (!isRecord(keyword)) continue;
+    const text = textOf(keyword.keyword)?.trim();
+    if (!text) continue;
+    keywords.push({ keyword: text, wholeWord: keyword.wholeWord === true });
+  }
+  return keywords;
+}
+
+function sanitizeFilter(entry: unknown): BackupFilter | null {
+  if (!isRecord(entry)) return null;
+  const title = textOf(entry.title)?.trim();
+  if (!title) return null;
+  const action = FILTER_ACTIONS.has(entry.action as string)
+    ? (entry.action as FilterAction)
+    : "warn";
+  return {
+    title: title.slice(0, 255),
+    context: filterContexts(entry.context),
+    action,
+    keywords: filterKeywords(entry.keywords),
+  };
+}
+
 export function sanitizeFilters(value: unknown): BackupFilter[] {
   if (!Array.isArray(value)) return [];
-  const filters: BackupFilter[] = [];
-  for (const entry of value.slice(0, LIMITS.filters)) {
-    if (!isRecord(entry)) continue;
-    const title = textOf(entry.title)?.trim();
-    if (!title) continue;
-    const context = Array.isArray(entry.context)
-      ? entry.context
-          .filter((item): item is string => typeof item === "string" && FILTER_CONTEXTS.has(item))
-          .slice(0, 5)
-      : [];
-    const action = FILTER_ACTIONS.has(entry.action as string)
-      ? (entry.action as FilterAction)
-      : "warn";
-    const keywords: BackupFilterKeyword[] = [];
-    if (Array.isArray(entry.keywords)) {
-      for (const keyword of entry.keywords.slice(0, LIMITS.filterKeywords)) {
-        if (!isRecord(keyword)) continue;
-        const value = textOf(keyword.keyword)?.trim();
-        if (!value) continue;
-        keywords.push({ keyword: value, wholeWord: keyword.wholeWord === true });
-      }
-    }
-    filters.push({
-      title: title.slice(0, 255),
-      context: context as FilterContext[],
-      action,
-      keywords,
-    });
-  }
-  return filters;
+  return value
+    .slice(0, LIMITS.filters)
+    .map(sanitizeFilter)
+    .filter((filter): filter is BackupFilter => filter !== null);
 }
 
 /** Parses and sanitizes an OLTN backup file; null when it is not one. */
