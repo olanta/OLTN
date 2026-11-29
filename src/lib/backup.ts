@@ -417,6 +417,24 @@ export function backupFileName(date = new Date()): string {
 }
 
 /** Collects all pages of an id-cursored collection, guarding repeated pages. */
+function appendPageItems<T extends { id: string }>(
+  items: T[],
+  seen: Set<string>,
+  page: readonly T[],
+  max: number,
+): number {
+  let added = 0;
+  for (const item of page) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    items.push(item);
+    added++;
+    if (items.length >= max) break;
+  }
+  return added;
+}
+
+/** Collects all pages of an id-cursored collection, guarding repeated pages. */
 export async function collectPages<T extends { id: string }>(
   fetchPage: (maxId?: string) => PromiseLike<readonly T[]>,
   limit = 80,
@@ -427,14 +445,7 @@ export async function collectPages<T extends { id: string }>(
   let maxId: string | undefined;
   while (items.length < max) {
     const page = await fetchPage(maxId);
-    let added = 0;
-    for (const item of page) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      items.push(item);
-      added++;
-      if (items.length >= max) break;
-    }
+    const added = appendPageItems(items, seen, page, max);
     if (page.length < limit || !added) break;
     maxId = page[page.length - 1]?.id;
     if (!maxId) break;

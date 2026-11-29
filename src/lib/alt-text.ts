@@ -240,26 +240,43 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function altTextErrorForResponse(status: number, detail: string): AltTextErrorKind | null {
-  if (
+function isRefererBlocked(status: number, detail: string): boolean {
+  return (
     /referer|referrer|blocked.?origin|origin.*blocked/i.test(detail) &&
     (status === 400 || status === 403)
-  ) {
-    return "referer";
-  }
-  if (status === 401 || status === 403 || /api key|invalid.*key/i.test(detail)) return "auth";
-  if (status === 429) return "limit";
-  if (status === 404) return "model";
-  if (status === 413) return "too-large";
-  if (
+  );
+}
+
+function isAuthRejected(status: number, detail: string): boolean {
+  return status === 401 || status === 403 || /api key|invalid.*key/i.test(detail);
+}
+
+function isModelRejected(status: number, detail: string): boolean {
+  return (
     status === 400 &&
     /model/i.test(detail) &&
     /not found|not supported|unknown|invalid/i.test(detail)
-  ) {
-    return "model";
-  }
-  if (status === 400 && /image|video|media|format|unsupported/i.test(detail)) return "unsupported";
-  return null;
+  );
+}
+
+function isUnsupportedMedia(status: number, detail: string): boolean {
+  return status === 400 && /image|video|media|format|unsupported/i.test(detail);
+}
+
+const STATUS_ERRORS: Partial<Record<number, AltTextErrorKind>> = {
+  401: "auth",
+  403: "auth",
+  429: "limit",
+  404: "model",
+  413: "too-large",
+};
+
+function altTextErrorForResponse(status: number, detail: string): AltTextErrorKind | null {
+  if (isRefererBlocked(status, detail)) return "referer";
+  if (isAuthRejected(status, detail)) return "auth";
+  if (isModelRejected(status, detail)) return "model";
+  if (isUnsupportedMedia(status, detail)) return "unsupported";
+  return STATUS_ERRORS[status] ?? null;
 }
 
 async function fetchWithErrors(url: string, init: RequestInit): Promise<Response> {

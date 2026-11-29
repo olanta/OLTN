@@ -67,6 +67,138 @@ function NewsCard({ link }: { link: TrendLink }): JSX.Element {
   );
 }
 
+function NewsletterSources({
+  sources,
+  handle,
+  adding,
+  suggestions,
+  onHandle,
+  onAdd,
+  onRemove,
+  onSelect,
+}: {
+  sources: readonly NewsletterSource[];
+  handle: string;
+  adding: boolean;
+  suggestions: readonly Account[];
+  onHandle: (value: string) => void;
+  onAdd: (e: Event) => void;
+  onRemove: (acct: string) => void;
+  onSelect: (account: Account) => void;
+}): JSX.Element {
+  return (
+    <section class="newsletter-sources">
+      <h2>{t.newsletterSources}</h2>
+      <form class="newsletter-source-form" onSubmit={onAdd}>
+        <input
+          class="field"
+          placeholder={t.newsletterSourcePlaceholder}
+          value={handle}
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck={false}
+          onInput={(e) => onHandle((e.target as HTMLInputElement).value)}
+        />
+        <button type="submit" class="btn ghost" disabled={adding || !handle.trim()}>
+          {adding ? <span class="spinner" /> : <Icon name="plus-line" size={15} />}
+          {t.newsletterSourceAdd}
+        </button>
+      </form>
+      {suggestions.length > 0 && (
+        <div class="newsletter-suggestions" role="listbox" aria-label={t.newsletterSources}>
+          {suggestions.map((candidate) => (
+            <button
+              key={candidate.id}
+              type="button"
+              role="option"
+              class="newsletter-suggestion"
+              onClick={() => onSelect(candidate)}
+            >
+              <Avatar
+                src={candidate.avatarStatic || candidate.avatar}
+                name={candidate.displayName || candidate.username}
+                size={24}
+              />
+              <span class="newsletter-suggestion-name">
+                {candidate.displayName || candidate.username}
+              </span>
+              <span class="newsletter-suggestion-acct">@{candidate.acct}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <p class="newsletter-sources-hint">{t.newsletterSourcesHint}</p>
+      {sources.length > 0 && (
+        <div class="newsletter-chips">
+          {sources.map((source) => (
+            <span class="newsletter-chip" key={source.id || source.acct}>
+              @{source.acct}
+              <button
+                type="button"
+                class="newsletter-chip-remove"
+                title={`${t.delete}: @${source.acct}`}
+                aria-label={`${t.delete}: @${source.acct}`}
+                onClick={() => onRemove(source.acct)}
+              >
+                <Icon name="close-line" size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function NewsletterSourcePosts({ posts }: { posts: readonly Status[] | null }): JSX.Element | null {
+  if (!posts) return null;
+  return (
+    <section class="newsletter-feed">
+      <h2 class="newsletter-heading">{t.newsletterFromSources}</h2>
+      {posts.length > 0 ? (
+        <div class="newsletter-posts">
+          {posts.map((status) => (
+            <StatusCard key={statusKey(status)} statusKey={statusKey(status)} />
+          ))}
+        </div>
+      ) : (
+        <p class="muted">{t.empty}</p>
+      )}
+    </section>
+  );
+}
+
+function NewsletterLinks({ links }: { links: readonly TrendLink[] | null }): JSX.Element {
+  if (!links) {
+    return (
+      <div class="center-state">
+        <span class="spinner" />
+      </div>
+    );
+  }
+  if (!links.length) {
+    return (
+      <div class="center-state">
+        <Icon name="news-line" size={28} />
+        <p>{t.emptyTrending}</p>
+      </div>
+    );
+  }
+  const [hero, ...rest] = links;
+  return (
+    <>
+      {hero && <NewsHero link={hero} />}
+      {rest.length > 0 && (
+        <div class="newsletter-grid">
+          {rest.map((link) => (
+            <NewsCard key={link.url} link={link} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Trending news plus profiles the reader aggregates as sources. */
 export function NewsletterPage(): JSX.Element {
   const account = currentAccount();
@@ -273,113 +405,27 @@ export function NewsletterPage(): JSX.Element {
     );
   };
 
-  const [hero, ...rest] = links ?? [];
-
   return (
     <PageShell title={t.newsletter} showBack>
       <div class="newsletter">
         <p class="newsletter-subtitle muted">{t.newsletterSubtitle}</p>
 
-        <section class="newsletter-sources">
-          <h2>{t.newsletterSources}</h2>
-          <form class="newsletter-source-form" onSubmit={(e) => void addSource(e)}>
-            <input
-              class="field"
-              placeholder={t.newsletterSourcePlaceholder}
-              value={handle}
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck={false}
-              onInput={(e) => {
-                setHandle((e.target as HTMLInputElement).value);
-                setSuggestions([]);
-              }}
-            />
-            <button type="submit" class="btn ghost" disabled={adding || !handle.trim()}>
-              {adding ? <span class="spinner" /> : <Icon name="plus-line" size={15} />}
-              {t.newsletterSourceAdd}
-            </button>
-          </form>
-          {suggestions.length > 0 && (
-            <div class="newsletter-suggestions" role="listbox" aria-label={t.newsletterSources}>
-              {suggestions.map((candidate) => (
-                <button
-                  key={candidate.id}
-                  type="button"
-                  role="option"
-                  class="newsletter-suggestion"
-                  onClick={() => addAccountSource(candidate)}
-                >
-                  <Avatar
-                    src={candidate.avatarStatic || candidate.avatar}
-                    name={candidate.displayName || candidate.username}
-                    size={24}
-                  />
-                  <span class="newsletter-suggestion-name">
-                    {candidate.displayName || candidate.username}
-                  </span>
-                  <span class="newsletter-suggestion-acct">@{candidate.acct}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          <p class="newsletter-sources-hint">{t.newsletterSourcesHint}</p>
-          {sources.length > 0 && (
-            <div class="newsletter-chips">
-              {sources.map((source) => (
-                <span class="newsletter-chip" key={source.id || source.acct}>
-                  @{source.acct}
-                  <button
-                    type="button"
-                    class="newsletter-chip-remove"
-                    title={`${t.delete}: @${source.acct}`}
-                    aria-label={`${t.delete}: @${source.acct}`}
-                    onClick={() => removeSource(source.acct)}
-                  >
-                    <Icon name="close-line" size={12} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </section>
+        <NewsletterSources
+          sources={sources}
+          handle={handle}
+          adding={adding}
+          suggestions={suggestions}
+          onHandle={(value) => {
+            setHandle(value);
+            setSuggestions([]);
+          }}
+          onAdd={(e) => void addSource(e)}
+          onRemove={removeSource}
+          onSelect={addAccountSource}
+        />
+        <NewsletterSourcePosts posts={sourcePosts} />
 
-        {sourcePosts && (
-          <section class="newsletter-feed">
-            <h2 class="newsletter-heading">{t.newsletterFromSources}</h2>
-            {sourcePosts.length > 0 ? (
-              <div class="newsletter-posts">
-                {sourcePosts.map((status) => (
-                  <StatusCard key={statusKey(status)} statusKey={statusKey(status)} />
-                ))}
-              </div>
-            ) : (
-              <p class="muted">{t.empty}</p>
-            )}
-          </section>
-        )}
-
-        {!links ? (
-          <div class="center-state">
-            <span class="spinner" />
-          </div>
-        ) : !links.length ? (
-          <div class="center-state">
-            <Icon name="news-line" size={28} />
-            <p>{t.emptyTrending}</p>
-          </div>
-        ) : (
-          <>
-            {hero && <NewsHero link={hero} />}
-            {rest.length > 0 && (
-              <div class="newsletter-grid">
-                {rest.map((link) => (
-                  <NewsCard key={link.url} link={link} />
-                ))}
-              </div>
-            )}
-          </>
-        )}
+        <NewsletterLinks links={links} />
       </div>
     </PageShell>
   );

@@ -626,6 +626,18 @@ interface StatusCardViewProps extends StatusCardProps {
   outer: Status;
 }
 
+function resolveOuterStatus(
+  outer: Status,
+  statuses: Record<string, unknown>,
+): { target: Status; booster: Status | null } {
+  const innerKey = outer.reblog ? statusKeyOf(outer.reblog) : null;
+  const cachedInner = innerKey
+    ? snapshotValue<Status>(statuses[innerKey] as Status | undefined)
+    : undefined;
+  const target = cachedInner ?? snapshotValue<Status>(outer.reblog) ?? outer;
+  return { target, booster: outer.reblog ? outer : null };
+}
+
 function StatusCardView({
   outer,
   compact,
@@ -640,10 +652,7 @@ function StatusCardView({
 
   // Boost cards display the inner status through its own cache entry (like
   // Phanpy's recursive <Status>), so stream/refetch/action updates reflect.
-  const innerKey = outer.reblog ? statusKeyOf(outer.reblog) : null;
-  const cachedInner = innerKey ? snapshotValue<Status>(appState.statuses[innerKey]) : undefined;
-  const target: Status = cachedInner ?? snapshotValue<Status>(outer.reblog) ?? outer;
-  const booster = outer.reblog ? outer : null;
+  const { target, booster } = resolveOuterStatus(outer, appState.statuses);
   const host = hostOf(target);
   const account = currentAccount();
   const canAct = appState.auth === "authenticated" && !!account;

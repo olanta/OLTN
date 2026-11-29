@@ -74,6 +74,41 @@ function CollectionList({
   );
 }
 
+async function loadCreatedCollections(
+  client: ReturnType<typeof clientFor>["client"],
+  accountId: string,
+): Promise<Collection[]> {
+  const page = await client.v1.accounts.$select(accountId).collections.list({ limit: 40 });
+  return page.collections;
+}
+
+async function loadFeaturingCollections(
+  client: ReturnType<typeof clientFor>["client"],
+  accountId: string,
+  isSelf: boolean,
+): Promise<Collection[]> {
+  if (!isSelf) return [];
+  try {
+    const page = await client.v1.accounts.$select(accountId).inCollections.list({ limit: 40 });
+    return page.collections;
+  } catch (err) {
+    console.warn("[oltn] featuring collections failed", err);
+    return [];
+  }
+}
+
+async function loadCollectionPreviews(
+  client: ReturnType<typeof clientFor>["client"],
+  collections: readonly Collection[],
+): Promise<Map<string, Account>> {
+  try {
+    return await fetchAccountsByIds(client, previewIds(collections));
+  } catch (err) {
+    console.warn("[oltn] collection account previews failed", err);
+    return new Map();
+  }
+}
+
 /** Read-only Collections tab for a profile. */
 export function CollectionsTab({ account, instance, isSelf }: CollectionsTabProps): JSX.Element {
   const [created, setCreated] = useState<Collection[]>([]);
@@ -96,33 +131,14 @@ export function CollectionsTab({ account, instance, isSelf }: CollectionsTabProp
     setAccounts(new Map());
     void (async () => {
       try {
-        const selected = client.v1.accounts.$select(account.id);
-        const createdPage = await selected.collections.list({ limit: 40 });
+        const createdPage = await loadCreatedCollections(client, account.id);
         if (cancelled) return;
-        setCreated(createdPage.collections);
-
-        let featuringPage: Collection[] = [];
-        if (isSelf) {
-          try {
-            const inCollections = await selected.inCollections.list({ limit: 40 });
-            featuringPage = inCollections.collections;
-          } catch (err) {
-            console.warn("[oltn] featuring collections failed", err);
-          }
-        }
+        setCreated(createdPage);
+        const featuringPage = await loadFeaturingCollections(client, account.id, isSelf);
         if (cancelled) return;
         setFeaturing(featuringPage);
-
-        try {
-          const map = await fetchAccountsByIds(
-            client,
-            previewIds([...createdPage.collections, ...featuringPage]),
-          );
-          if (!cancelled) setAccounts(map);
-        } catch (err) {
-          console.warn("[oltn] collection account previews failed", err);
-          if (!cancelled) setAccounts(new Map());
-        }
+        const map = await loadCollectionPreviews(client, [...createdPage, ...featuringPage]);
+        if (!cancelled) setAccounts(map);
       } catch (err) {
         console.warn("[oltn] collections load failed", err);
         if (cancelled) return;

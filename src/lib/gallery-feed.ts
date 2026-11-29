@@ -16,6 +16,19 @@ function keyOf(status: Status): string {
   return status.uri || String(status.id);
 }
 
+function appendNewStatuses(items: Status[], seen: Set<string>, statuses: readonly Status[]): void {
+  for (const status of statuses) {
+    const key = keyOf(status);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(status);
+  }
+}
+
+function imageCount(items: readonly Status[]): number {
+  return items.reduce((count, status) => count + galleryImageCount(status), 0);
+}
+
 export async function fetchGalleryPage(
   fetchPage: (cursor: string | null) => Promise<FeedPage<Status>>,
   cursor: string | null,
@@ -34,17 +47,11 @@ export async function fetchGalleryPage(
       hasMore = false;
       break;
     }
-    for (const status of raw.items) {
-      const key = keyOf(status);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push(status);
-    }
+    appendNewStatuses(items, seen, raw.items);
     hasMore = raw.hasMore;
     maxId = raw.items[raw.items.length - 1].id;
     if (!hasMore) break;
-    const images = items.reduce((count, status) => count + galleryImageCount(status), 0);
-    if (images >= targetImages) break;
+    if (imageCount(items) >= targetImages) break;
   }
 
   return { items, hasMore };

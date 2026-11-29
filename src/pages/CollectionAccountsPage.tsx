@@ -113,6 +113,51 @@ function CollectionSearchResult({
   );
 }
 
+function CollectionSearchResults({
+  query,
+  maxReached,
+  search,
+  busy,
+  onAdd,
+}: {
+  query: string;
+  maxReached: boolean;
+  search: ReturnType<typeof useCollectionAccountSearch>;
+  busy: string | null;
+  onAdd: (candidate: Account) => void;
+}): JSX.Element | null {
+  if (!query.trim() || maxReached) return null;
+  if (search.loading) {
+    return (
+      <div
+        class="collection-search-results"
+        role="listbox"
+        aria-label={t.collectionSearchPlaceholder}
+      >
+        <div class="collection-search-loading">
+          <span class="spinner" />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div
+      class="collection-search-results"
+      role="listbox"
+      aria-label={t.collectionSearchPlaceholder}
+    >
+      {search.accounts.map((candidate) => (
+        <CollectionSearchResult
+          key={candidate.id}
+          candidate={candidate}
+          busy={busy === candidate.id}
+          onAdd={() => onAdd(candidate)}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function CollectionAccountsPage({ params }: Props): JSX.Element {
   const appState = useAppState();
   const viewer = currentAccount();
@@ -278,28 +323,13 @@ export function CollectionAccountsPage({ params }: Props): JSX.Element {
           <p class="collection-editor-hint">
             {maxReached ? t.collectionAtLimit : t.collectionSearchHint}
           </p>
-          {query.trim() && !maxReached && (
-            <div
-              class="collection-search-results"
-              role="listbox"
-              aria-label={t.collectionSearchPlaceholder}
-            >
-              {search.loading ? (
-                <div class="collection-search-loading">
-                  <span class="spinner" />
-                </div>
-              ) : (
-                search.accounts.map((candidate) => (
-                  <CollectionSearchResult
-                    key={candidate.id}
-                    candidate={candidate}
-                    busy={busy === candidate.id}
-                    onAdd={() => void addAccount(candidate)}
-                  />
-                ))
-              )}
-            </div>
-          )}
+          <CollectionSearchResults
+            query={query}
+            maxReached={maxReached}
+            search={search}
+            busy={busy}
+            onAdd={(candidate) => void addAccount(candidate)}
+          />
         </div>
 
         {entries.length ? (

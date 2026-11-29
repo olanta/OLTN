@@ -1,4 +1,10 @@
-import type { Account, GroupedNotificationsResult, Notification, Status } from "../api/types";
+import type {
+  Account,
+  GroupedNotificationGroup,
+  GroupedNotificationsResult,
+  Notification,
+  Status,
+} from "../api/types";
 
 export interface NotificationGroupView {
   key: string;
@@ -59,26 +65,26 @@ export function groupNotificationsForDisplay(
 }
 
 /** Converts the v2 grouped result into the same view model used by the fallback. */
+function groupedViewKey(group: GroupedNotificationGroup): string {
+  if (group.type === "follow") return `follow:${group.groupKey}`;
+  if (group.statusId && (group.type === "favourite" || group.type === "reblog")) {
+    return `${group.type}:${group.statusId}`;
+  }
+  return `single:${group.mostRecentNotificationId}`;
+}
+
 export function groupedNotificationsFromResult(
   result: GroupedNotificationsResult,
 ): NotificationGroupView[] {
   const accounts = new Map(result.accounts.map((account) => [account.id, account]));
   const statuses = new Map(result.statuses.map((status) => [status.id, status]));
-  const views: NotificationGroupView[] = [];
-
-  for (const group of result.notificationGroups) {
+  return result.notificationGroups.map((group) => {
     const groupAccounts = group.sampleAccountIds
       .map((id) => accounts.get(id))
       .filter((account): account is Account => !!account);
     const status = group.statusId ? statuses.get(group.statusId) : undefined;
-    const key =
-      group.type === "follow"
-        ? `follow:${group.groupKey}`
-        : group.statusId && (group.type === "favourite" || group.type === "reblog")
-          ? `${group.type}:${group.statusId}`
-          : `single:${group.mostRecentNotificationId}`;
-    views.push({
-      key,
+    return {
+      key: groupedViewKey(group),
       type: group.type,
       count: group.notificationsCount,
       accounts: groupAccounts,
@@ -86,7 +92,6 @@ export function groupedNotificationsFromResult(
       createdAt: group.latestPageNotificationAt ?? status?.createdAt ?? "",
       mostRecentNotificationId: group.mostRecentNotificationId,
       cursor: group.pageMinId ?? group.pageMaxId ?? group.mostRecentNotificationId,
-    });
-  }
-  return views;
+    };
+  });
 }

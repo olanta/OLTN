@@ -111,13 +111,7 @@ export interface PublishExecution {
   parts: PublishPart[];
 }
 
-/** Materializes the plan after knowing which blocks converted. */
-export function buildPublishExecution(
-  plan: PublishPlan,
-  convertedBlocks: readonly CodeBlock[],
-  generatedMediaIds: readonly string[],
-): PublishExecution {
-  const converted = new Set(convertedBlocks.map((block) => block.raw));
+function stripConvertedBlocks(plan: PublishPlan, converted: Set<string>): string {
   let text = plan.text;
   let removed = false;
   for (const block of plan.blocks) {
@@ -126,55 +120,43 @@ export function buildPublishExecution(
       removed = true;
     }
   }
-  if (removed) text = text.replace(/\n{3,}/g, "\n\n").trim();
+  return removed ? text.replace(/\n{3,}/g, "\n\n").trim() : text;
+}
 
-  const mediaIds = [...plan.media.map((m) => m.id), ...generatedMediaIds];
-
-  if (plan.editStatusId) {
-    const part: PublishPart = {
-      status: text,
-      spoilerText: plan.spoilerText,
-      mediaIds,
-      quoteApprovalPolicy: plan.quotePolicy,
-    };
-    if (plan.media.length) {
-      part.mediaAttributes = plan.media.map((m) => ({
-        id: m.id,
-        description: m.description ?? null,
-      }));
-    }
-    if (!mediaIds.length) part.poll = plan.poll;
-    return {
-      kind: "update",
-      statusId: plan.editStatusId,
-      visibility: plan.visibility,
-      sensitive: plan.sensitive,
-      parts: [part],
-    };
+function editPart(plan: PublishPlan, text: string, mediaIds: string[]): PublishPart {
+  const part: PublishPart = {
+    status: text,
+    spoilerText: plan.spoilerText,
+    mediaIds,
+    quoteApprovalPolicy: plan.quotePolicy,
+  };
+  if (plan.media.length) {
+    part.mediaAttributes = plan.media.map((media) => ({
+      id: media.id,
+      description: media.description ?? null,
+    }));
   }
+  if (!mediaIds.length) part.poll = plan.poll;
+  return part;
+}
 
-  if (plan.scheduledAt) {
-    const part: PublishPart = {
-      status: text,
-      spoilerText: plan.spoilerText,
-      mediaIds,
-      inReplyToId: plan.rootReplyToId,
-      quotedStatusId: plan.quoteId,
-      quoteApprovalPolicy: plan.quotePolicy,
-    };
-    if (!mediaIds.length) part.poll = plan.poll;
-    return {
-      kind: "schedule",
-      scheduledAt: plan.scheduledAt,
-      visibility: plan.visibility,
-      sensitive: plan.sensitive,
-      parts: [part],
-    };
-  }
+function scheduledPart(plan: PublishPlan, text: string, mediaIds: string[]): PublishPart {
+  const part: PublishPart = {
+    status: text,
+    spoilerText: plan.spoilerText,
+    mediaIds,
+    inReplyToId: plan.rootReplyToId,
+    quotedStatusId: plan.quoteId,
+    quoteApprovalPolicy: plan.quotePolicy,
+  };
+  if (!mediaIds.length) part.poll = plan.poll;
+  return part;
+}
 
+function threadParts(plan: PublishPlan, text: string, mediaIds: string[]): PublishPart[] {
   const pieces =
     text.length > plan.limits.charLimit ? splitThreadText(text, plan.limits.charLimit) : [text];
-  const parts: PublishPart[] = pieces.map((piece, index) => {
+  return pieces.map((piece, index) => {
     const first = index === 0;
     return {
       status: piece,
@@ -186,10 +168,40 @@ export function buildPublishExecution(
       quoteApprovalPolicy: first ? plan.quotePolicy : undefined,
     };
   });
+}
+
+/** Materializes the plan after knowing which blocks converted. */
+export function buildPublishExecution(
+  plan: PublishPlan,
+  convertedBlocks: readonly CodeBlock[],
+  generatedMediaIds: readonly string[],
+): PublishExecution {
+  const converted = new Set(convertedBlocks.map((block) => block.raw));
+  const text = stripConvertedBlocks(plan, converted);
+  const mediaIds = [...plan.media.map((media) => media.id), ...generatedMediaIds];
+
+  if (plan.editStatusId) {
+    return {
+      kind: "update",
+      statusId: plan.editStatusId,
+      visibility: plan.visibility,
+      sensitive: plan.sensitive,
+      parts: [editPart(plan, text, mediaIds)],
+    };
+  }
+  if (plan.scheduledAt) {
+    return {
+      kind: "schedule",
+      scheduledAt: plan.scheduledAt,
+      visibility: plan.visibility,
+      sensitive: plan.sensitive,
+      parts: [scheduledPart(plan, text, mediaIds)],
+    };
+  }
   return {
     kind: "create",
     visibility: plan.visibility,
     sensitive: plan.sensitive,
-    parts,
+    parts: threadParts(plan, text, mediaIds),
   };
 }

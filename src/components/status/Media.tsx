@@ -85,51 +85,54 @@ function MediaBody({
       />
     );
   }
-  if (attachment.type === "image" || attachment.type === "gifv") {
-    return (
-      <img
-        src={animated ? full : attachment.previewUrl}
-        alt={description}
-        width={attachment.meta?.original?.width ?? undefined}
-        height={attachment.meta?.original?.height ?? undefined}
-        loading="lazy"
-        decoding="async"
-        style={style}
-        class={loaded ? "loaded" : ""}
-        onLoad={() => setLoaded(true)}
-        onError={() => setLoaded(true)}
-      />
-    );
+  switch (attachment.type) {
+    case "image":
+    case "gifv":
+      return (
+        <img
+          src={animated ? full : attachment.previewUrl}
+          alt={description}
+          width={attachment.meta?.original?.width ?? undefined}
+          height={attachment.meta?.original?.height ?? undefined}
+          loading="lazy"
+          decoding="async"
+          style={style}
+          class={loaded ? "loaded" : ""}
+          onLoad={() => setLoaded(true)}
+          onError={() => setLoaded(true)}
+        />
+      );
+    case "video":
+      return (
+        <video
+          src={full}
+          poster={attachment.previewUrl}
+          controls
+          preload="metadata"
+          playsInline
+          muted
+          aria-label={description}
+        />
+      );
+    case "audio":
+      return <audio src={full} controls preload="metadata" />;
+    case "unknown":
+      if (!full) return null;
+      return (
+        <a
+          class="media-unknown"
+          href={full}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Icon name="link-line" size={18} />
+          <span>{description}</span>
+        </a>
+      );
+    default:
+      return null;
   }
-  if (attachment.type === "video") {
-    return (
-      <video
-        src={full}
-        poster={attachment.previewUrl}
-        controls
-        preload="metadata"
-        playsInline
-        muted
-        aria-label={description}
-      />
-    );
-  }
-  if (attachment.type === "audio") return <audio src={full} controls preload="metadata" />;
-  if (attachment.type === "unknown" && full) {
-    return (
-      <a
-        class="media-unknown"
-        href={full}
-        target="_blank"
-        rel="noopener noreferrer"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="link-line" size={18} />
-        <span>{description}</span>
-      </a>
-    );
-  }
-  return null;
 }
 
 function MediaVisual({
