@@ -1,5 +1,5 @@
 # OLTN — build and publish shortcuts
-# `make publish` builds and pushes the static site to oltnclient.github.io.
+# `make publish` bumps the patch version, builds and pushes the static site.
 
 .DEFAULT_GOAL := help
 .PHONY: help dev build test typecheck complexity complexity-check publish
@@ -12,7 +12,7 @@ help:
 	@echo "  make typecheck  tsc --noEmit"
 	@echo "  make complexity report top functions by cognitive complexity"
 	@echo "  make complexity-check fail above the 15-point budget"
-	@echo "  make publish    build and publish to https://oltnclient.github.io"
+	@echo "  make publish    bump patch, build and publish to https://oltnclient.github.io"
 
 dev:
 	npm run dev
@@ -32,5 +32,7 @@ complexity:
 complexity-check:
 	npm run complexity:check
 
-publish: build
+publish:
+	npm version patch --no-git-tag-version
+	$(MAKE) build
 	node scripts/deploy-pages.mjs
