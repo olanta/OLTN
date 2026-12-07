@@ -418,7 +418,10 @@ function ComposeInner({ intent }: { intent: ComposeIntent }): JSX.Element {
             setPoll,
             setQuotePolicy,
           },
-          { defaultVisibility: defaultComposeVisibility(store.me?.source?.privacy) },
+          {
+            defaultVisibility: defaultComposeVisibility(store.me?.source?.privacy),
+            viewerAcct: account?.handle,
+          },
         );
         setContextReady(true);
       } catch {

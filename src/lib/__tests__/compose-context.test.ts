@@ -55,6 +55,34 @@ describe("applyComposeContext reply", () => {
     expect(calls.text).toBe("@Luanaaaa@colorid.es ");
   });
 
+  it("prefills every participant mentioned in the replied post", () => {
+    const { calls, set } = setters();
+    const status = {
+      ...accountStatus("carlosenog@hachyderm.io", "carlosenog"),
+      mentions: [
+        { acct: "fernandoike", username: "fernandoike" },
+        { acct: "gutocarvalho@bolha.us", username: "gutocarvalho" },
+        { acct: "carlosenog@hachyderm.io", username: "carlosenog" },
+        { acct: "lobo@bolha.us", username: "lobo" },
+      ],
+    } as unknown as Status;
+    applyComposeContext(status, "reply", "bolha.us", set, {
+      viewerAcct: "lobo@bolha.us",
+    });
+    expect(calls.text).toBe("@carlosenog@hachyderm.io @fernandoike @gutocarvalho@bolha.us ");
+  });
+
+  it("keeps typed text while adding missing reply mentions", () => {
+    const { calls, set } = setters();
+    calls.text = "@fernandoike hello";
+    const status = {
+      ...accountStatus("carlosenog@hachyderm.io", "carlosenog"),
+      mentions: [{ acct: "fernandoike", username: "fernandoike" }],
+    } as unknown as Status;
+    applyComposeContext(status, "reply", "bolha.us", set);
+    expect(calls.text).toBe("@carlosenog@hachyderm.io @fernandoike hello");
+  });
+
   it("mentions local accounts by username and keeps the pill acct complete", () => {
     const { calls, set } = setters();
     applyComposeContext(accountStatus("me", "me"), "reply", "my.instance", set);

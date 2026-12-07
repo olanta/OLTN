@@ -66,13 +66,41 @@ function editPoll(poll: Poll | null | undefined): PublishPoll | null {
   };
 }
 
+function normalizedAcct(acct: string, instance: string): string {
+  const clean = acct.toLowerCase();
+  return clean.includes("@") ? clean : `${clean}@${instance.toLowerCase()}`;
+}
+
+function replyMentionHandles(status: Status, instance: string, viewerAcct?: string): string[] {
+  const viewer = viewerAcct?.toLowerCase();
+  const seen = new Set<string>();
+  const handles: string[] = [];
+  const add = (acct: string): void => {
+    const normalized = normalizedAcct(acct, instance);
+    if (normalized === viewer || seen.has(normalized)) return;
+    seen.add(normalized);
+    handles.push(acct);
+  };
+  add(status.account.acct);
+  for (const mention of status.mentions ?? []) add(mention.acct);
+  return handles;
+}
+
+function prependMissingMentions(previous: string, mentions: readonly string[]): string {
+  const typed = previous.trimStart();
+  if (!typed) return `${mentions.join(" ")} `;
+  const lower = typed.toLowerCase();
+  const missing = mentions.filter((mention) => !lower.includes(mention.toLowerCase()));
+  return missing.length ? `${missing.join(" ")} ${previous}` : previous;
+}
+
 /** Loads the status behind a reply/quote/edit intent into the composer. */
 export function applyComposeContext(
   status: Status,
   mode: ComposeIntent["mode"],
   instance: string,
   set: ComposeContextSetters,
-  options: { defaultVisibility?: ComposeVisibility } = {},
+  options: { defaultVisibility?: ComposeVisibility; viewerAcct?: string } = {},
 ): void {
   if (mode === "reply") {
     const acct = status.account.acct.includes("@")
@@ -82,15 +110,12 @@ export function applyComposeContext(
     set.setVisibility(replyVisibility(status.visibility, options.defaultVisibility));
     // Remote accounts only become a mention with the full user@domain;
     // a bare @username would be posted as plain text.
-    set.setText((prev) => {
-      const mention = `@${status.account.acct}`;
-      const typed = prev.trimStart();
-      if (!typed) return `${mention} `;
-      // Keep text typed before the status finished loading, but never lose
-      // the mention of the person being replied to.
-      if (typed.toLowerCase().startsWith(mention.toLowerCase())) return prev;
-      return `${mention} ${prev}`;
-    });
+    const mentions = replyMentionHandles(status, instance, options.viewerAcct).map(
+      (acct) => `@${acct}`,
+    );
+    // Keep text typed before the status finished loading, but make sure every
+    // participant already mentioned in the post is also addressed.
+    set.setText((prev) => prependMissingMentions(prev, mentions));
     return;
   }
   if (mode === "quote") {
