@@ -97,6 +97,10 @@ function useAccountProfile(instance: string, rawId: string) {
     const { client } = clientFor(instance);
     const me = currentAccount();
     const target = accountRouteTarget(rawId);
+    // Mastodon 5 can require auth even for account statuses. When the viewer
+    // belongs to another instance, the local copy is authenticated and avoids
+    // opening a remote profile whose timeline cannot be read anonymously.
+    if (await redirectToLocalProfile(me, instance, target)) return;
     let redirected = false;
     try {
       const resolved = await resolveProfile(client, target);
