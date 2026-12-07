@@ -234,7 +234,15 @@ export function GroupedNotificationsFeed({
                   </span>
                 )}
               </button>
-              {item.status && <StatusCard statusKey={statusKey(item.status)} compact hideHeader />}
+              {item.status && (
+                <StatusCard
+                  statusKey={statusKey(item.status)}
+                  fallback={item.status}
+                  fallbackInstance={instance}
+                  compact
+                  hideHeader
+                />
+              )}
             </div>
           );
         })}

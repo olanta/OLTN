@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "preact";
 import type { Status } from "../../api/types";
 import { StatusCard } from "../../components/status/StatusCard";
-import { putStatus, store } from "../../state/store";
+import { putStatus, putStatuses, store } from "../../state/store";
 
 function remoteStatus(): Status {
   return {
@@ -267,5 +267,24 @@ describe("StatusCard: tagged collections", () => {
     const host = document.createElement("div");
     render(<StatusCard statusKey={key} />, host);
     expect(host.querySelector(".status-collections")?.textContent).toContain("Vozes do fediverso");
+  });
+});
+
+describe("StatusCard: cache eviction fallback", () => {
+  it("renders and restores a status evicted from the global cache", async () => {
+    const mention = remoteStatus();
+    const key = putStatus(mention, "my.instance");
+    const filler = Array.from({ length: 1200 }, (_, index) => ({
+      ...remoteStatus(),
+      id: `filler-${index}`,
+      uri: `https://remote.example/users/filler/statuses/${index}`,
+    })) as Status[];
+    putStatuses(filler, "my.instance");
+    expect(store.statuses[key]).toBeUndefined();
+
+    const host = document.createElement("div");
+    render(<StatusCard statusKey={key} fallback={mention} fallbackInstance="my.instance" />, host);
+    await vi.waitFor(() => expect(host.textContent).toContain("oi"));
+    expect(store.statuses[key]).toBeDefined();
   });
 });

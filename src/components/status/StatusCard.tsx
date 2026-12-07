@@ -39,6 +39,10 @@ import "./status.css";
 
 interface StatusCardProps {
   statusKey: string;
+  /** Status object kept by the view (notifications/feeds) when the global cache evicts it. */
+  fallback?: Status;
+  /** Instance where the fallback status id is valid. */
+  fallbackInstance?: string;
   compact?: boolean;
   inThread?: boolean;
   showActions?: boolean;
@@ -424,8 +428,23 @@ function StatusActionMenu({
   );
 }
 
-export function StatusCard(props: StatusCardProps): JSX.Element | null {
-  const outer = useStatus(props.statusKey);
+export function StatusCard({
+  fallback,
+  fallbackInstance,
+  ...props
+}: StatusCardProps): JSX.Element | null {
+  const cached = useStatus(props.statusKey);
+
+  useEffect(() => {
+    if (cached || !fallback) return;
+    console.warn("[oltn] status cache miss; restoring fallback", {
+      statusKey: props.statusKey,
+      totalStatuses: Object.keys(store.statuses).length,
+    });
+    putStatus(fallback, fallbackInstance);
+  }, [cached, fallback, fallbackInstance, props.statusKey]);
+
+  const outer = cached ?? fallback ?? null;
   if (!outer) return null;
   return <StatusCardView outer={outer} {...props} />;
 }

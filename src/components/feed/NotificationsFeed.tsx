@@ -16,6 +16,12 @@ import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
 import { TimelineSkeleton } from "../feed/Timeline";
 
+/** Detects the API returning mention notifications without the referenced post. */
+function warnMentionsWithoutStatus(list: readonly Notification[]): void {
+  const ids = list.filter((n) => n.type === "mention" && !n.status).map((n) => n.id);
+  if (ids.length) console.warn("[oltn] mention notifications without status", ids);
+}
+
 export const TYPE_ICON: Record<string, string> = {
   mention: "at-line",
   status: "quill-pen-line",
@@ -162,7 +168,15 @@ function NotificationGroupCard({
         </span>
       </button>
       {collection && <CollectionNotificationCard collection={collection} instance={instance} />}
-      {status && <StatusCard statusKey={statusKey(status)} compact hideHeader />}
+      {status && (
+        <StatusCard
+          statusKey={statusKey(status)}
+          fallback={status}
+          fallbackInstance={instance}
+          compact
+          hideHeader
+        />
+      )}
     </div>
   );
 }
@@ -260,6 +274,7 @@ export function NotificationsFeed({
           page.map((n) => n.status).filter((s): s is Status => !!s),
           instance,
         );
+        warnMentionsWithoutStatus(page);
         return { items: page, hasMore: page.length >= 20 };
       },
       keyOf: (notification) => notification.id,
@@ -305,6 +320,7 @@ export function NotificationsFeed({
             page.map((n) => n.status).filter((s): s is Status => !!s),
             instance,
           );
+          warnMentionsWithoutStatus(page);
           for (const notification of page) pushNotification(notification);
           cursor = page[0].id;
         }
