@@ -304,6 +304,7 @@
 }
 
 .timeseries-row {
+  position: relative;
   padding: var(--s3) var(--s4);
   border-bottom: var(--hairline) solid var(--divider);
   cursor: pointer;
@@ -327,6 +328,57 @@
 .timeseries-row.is-focused {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+.timeseries-row.is-peek {
+  background: var(--accent-soft);
+}
+
+.timeseries-actions {
+  position: absolute;
+  z-index: 2;
+  inset-block-end: var(--s2);
+  inset-inline-end: var(--s4);
+  padding: 2px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-2);
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.timeseries-actions .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.timeseries-actions .status-action {
+  padding: 5px 8px;
+}
+
+.timeseries-row:hover .timeseries-actions,
+.timeseries-row:focus-within .timeseries-actions,
+.timeseries-row.is-focused .timeseries-actions,
+.timeseries-row.is-peek .timeseries-actions {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (min-width: 48em) {
+  .sheet.timeseries-peek {
+    inset-block: 0;
+    inset-inline: auto 0;
+    margin: 0;
+    width: min(92vw, 560px);
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
 }
 
 .timeseries-boost {

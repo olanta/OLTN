@@ -815,6 +815,7 @@ export const en = {
   pinnedShortcuts: "Pinned shortcuts",
   nextPrev: "Next / previous",
   openPost: "Open post",
+  openThread: "Open full thread",
   thisHelp: "This help",
   closePanels: "Close panels",
 } as const;

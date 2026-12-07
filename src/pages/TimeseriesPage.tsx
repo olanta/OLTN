@@ -2,15 +2,23 @@ import type { JSX } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { useSnapshot } from "valtio";
 import type { RestClient, Status } from "../api/types";
+import {
+  TimeseriesQuickActions,
+  replyToTimeseriesStatus,
+  toggleTimeseriesAction,
+} from "../components/feed/TimeseriesActions";
+import { Content } from "../components/status/Content";
+import { EmojiText } from "../components/status/EmojiText";
+import { StatusCard } from "../components/status/StatusCard";
 import { Avatar } from "../components/ui/Avatar";
 import { Icon } from "../components/ui/Icon";
 import { PageShell } from "../components/ui/PageShell";
-import { Content } from "../components/status/Content";
-import { EmojiText } from "../components/status/EmojiText";
+import { Sheet } from "../components/ui/Sheet";
 import { t } from "../i18n/pt-BR";
 import { userMessageForError } from "../lib/errors";
 import { fullDate, shortNumber, timeAgo } from "../lib/format";
-import { clientFor, hrefFor } from "../lib/identity";
+import { useHotkeys } from "../lib/hotkeys";
+import { clientFor, hrefFor, sourceInstanceFor } from "../lib/identity";
 import { navigate } from "../lib/router";
 import {
   buildTimeseriesItems,
@@ -22,8 +30,17 @@ import {
   type TimeseriesSort,
 } from "../lib/timeseries";
 import { saveTimeseriesLastAt } from "../state/boot";
+import { useStatus } from "../state/hooks";
 import { accountNS, currentAccount, putStatuses, statusKey, store, toast } from "../state/store";
 import "./timeseries.css";
+
+interface Props {
+  query?: URLSearchParams;
+}
+
+function peekPath(key: string): string {
+  return `/timeseries?peek=${encodeURIComponent(key)}`;
+}
 
 function appendUniqueStatuses(
   batch: readonly Status[],
@@ -230,10 +247,9 @@ function TimeseriesSeen({
 }
 
 /** Compact review of the Home timeline over a chosen time window. */
-export function TimeseriesPage(): JSX.Element {
+export function TimeseriesPage({ query }: Props): JSX.Element {
   const snap = useSnapshot(store);
   const account = currentAccount();
-  const instance = account?.instance ?? "";
   const lastAt = account ? snap.prefs[accountNS(account)]?.timeseriesLastAt : undefined;
   const [rangeDraft, setRangeDraft] = useState(1);
   const [range, setRange] = useState(1);
@@ -325,9 +341,47 @@ export function TimeseriesPage(): JSX.Element {
     [sorted, category, author],
   );
 
+  const peekKey = query?.get("peek") ?? null;
+  const peekItem = useMemo(
+    () => (peekKey ? (baseItems.find((item) => item.key === peekKey) ?? null) : null),
+    [baseItems, peekKey],
+  );
+  const openPeek = (key: string): void => {
+    navigate(peekPath(key));
+  };
+  const closePeek = (): void => {
+    navigate("/timeseries", { replace: true });
+  };
+
   useEffect(() => {
     if (author && !authors.some((entry) => entry.account.id === author)) setAuthor(null);
   }, [authors, author]);
+
+  /** The row focused by the global j/k deck navigation. */
+  const focusedItem = (): TimeseriesItem | null => {
+    if (document.querySelector(".overlay-backdrop")) return null;
+    const key = document.querySelector<HTMLElement>(".timeseries-row.is-focused")?.dataset.peekKey;
+    return key ? (visible.find((item) => item.key === key) ?? null) : null;
+  };
+
+  const hotkeys = useMemo(
+    () => ({
+      f: () => {
+        const item = focusedItem();
+        if (item) toggleTimeseriesAction(statusKey(item.target), "fav");
+      },
+      b: () => {
+        const item = focusedItem();
+        if (item) toggleTimeseriesAction(statusKey(item.target), "boost");
+      },
+      r: () => {
+        const item = focusedItem();
+        if (item) void replyToTimeseriesStatus(statusKey(item.target));
+      },
+    }),
+    [visible],
+  );
+  useHotkeys(hotkeys);
 
   const markSeen = (): void => {
     saveTimeseriesLastAt(Date.now());
@@ -353,115 +407,127 @@ export function TimeseriesPage(): JSX.Element {
   ];
 
   return (
-    <PageShell
-      title={t.timeseries}
-      subtitle={t.timeseriesSubtitle}
-      showBack
-      actions={
-        <button
-          type="button"
-          class="icon-btn"
-          title={t.refresh}
-          aria-label={t.refresh}
-          disabled={loading}
-          onClick={() => setReload((value) => value + 1)}
-        >
-          <Icon name="refresh-2-line" size={16} />
-        </button>
-      }
-    >
-      <div class="timeseries">
-        <TimeseriesRangeControl
-          rangeDraft={rangeDraft}
-          setRangeDraft={setRangeDraft}
-          rangeLabel={rangeLabel}
-          lastAt={lastAt}
-          untilLast={untilLast}
-          setUntilLast={setUntilLast}
-        />
+    <>
+      <PageShell
+        title={t.timeseries}
+        subtitle={t.timeseriesSubtitle}
+        showBack
+        actions={
+          <button
+            type="button"
+            class="icon-btn"
+            title={t.refresh}
+            aria-label={t.refresh}
+            disabled={loading}
+            onClick={() => setReload((value) => value + 1)}
+          >
+            <Icon name="refresh-2-line" size={16} />
+          </button>
+        }
+      >
+        <div class="timeseries">
+          <TimeseriesRangeControl
+            rangeDraft={rangeDraft}
+            setRangeDraft={setRangeDraft}
+            rangeLabel={rangeLabel}
+            lastAt={lastAt}
+            untilLast={untilLast}
+            setUntilLast={setUntilLast}
+          />
 
-        <TimeseriesSeen lastAt={lastAt} onMarkSeen={markSeen} />
+          <TimeseriesSeen lastAt={lastAt} onMarkSeen={markSeen} />
 
-        {loading ? (
-          <TimeseriesLoading progress={progress} />
-        ) : error ? (
-          <div class="center-state">
-            <Icon name="wifi-off-line" size={28} />
-            <h3>{userMessageForError(error, t.errorLoad)}</h3>
-            <button type="button" class="btn ghost" onClick={() => setReload((value) => value + 1)}>
-              <Icon name="refresh-2-line" size={16} />
-              {t.retry}
-            </button>
-          </div>
-        ) : !posts?.length ? (
-          <div class="center-state">
-            <Icon name="history-line" size={28} />
-            <h3>{t.timeseriesEmpty}</h3>
-            <p>{t.timeseriesEmptyHint}</p>
-          </div>
-        ) : (
-          <>
-            <TimeseriesLinks links={links} />
-
-            <div class="timeseries-filters" role="group" aria-label={t.filters}>
-              {filters.map((filter) => (
-                <button
-                  key={filter.value}
-                  type="button"
-                  class={`timeseries-filter ${category === filter.value ? "active" : ""}`}
-                  aria-pressed={category === filter.value}
-                  onClick={() => setCategory(filter.value)}
-                >
-                  {filter.label}
-                  <span class="timeseries-count">{filter.count}</span>
-                </button>
-              ))}
-            </div>
-
-            <TimeseriesAuthors authors={authors} author={author} setAuthor={setAuthor} />
-
-            <div class="timeseries-sort">
-              <label class="timeseries-filter-label" for="timeseries-sort">
-                {t.timeseriesSort}
-              </label>
-              <select
-                id="timeseries-sort"
-                class="timeseries-select"
-                value={sort}
-                onChange={(e) =>
-                  setSort((e.currentTarget as HTMLSelectElement).value as TimeseriesSort)
-                }
+          {loading ? (
+            <TimeseriesLoading progress={progress} />
+          ) : error ? (
+            <div class="center-state">
+              <Icon name="wifi-off-line" size={28} />
+              <h3>{userMessageForError(error, t.errorLoad)}</h3>
+              <button
+                type="button"
+                class="btn ghost"
+                onClick={() => setReload((value) => value + 1)}
               >
-                <option value="recent">{t.timeseriesSortRecent}</option>
-                <option value="engagement">{t.timeseriesSortEngagement}</option>
-                <option value="replies">{t.timeseriesSortReplies}</option>
-                <option value="favourites">{t.timeseriesSortFavourites}</option>
-                <option value="boosts">{t.timeseriesSortBoosts}</option>
-                <option value="quotes">{t.timeseriesSortQuotes}</option>
-              </select>
+                <Icon name="refresh-2-line" size={16} />
+                {t.retry}
+              </button>
             </div>
+          ) : !posts?.length ? (
+            <div class="center-state">
+              <Icon name="history-line" size={28} />
+              <h3>{t.timeseriesEmpty}</h3>
+              <p>{t.timeseriesEmptyHint}</p>
+            </div>
+          ) : (
+            <>
+              <TimeseriesLinks links={links} />
 
-            {visible.length ? (
-              <div class="timeseries-list">
-                {visible.map((item) => (
-                  <TimeseriesRow key={item.key} item={item} instance={instance} />
+              <div class="timeseries-filters" role="group" aria-label={t.filters}>
+                {filters.map((filter) => (
+                  <button
+                    key={filter.value}
+                    type="button"
+                    class={`timeseries-filter ${category === filter.value ? "active" : ""}`}
+                    aria-pressed={category === filter.value}
+                    onClick={() => setCategory(filter.value)}
+                  >
+                    {filter.label}
+                    <span class="timeseries-count">{filter.count}</span>
+                  </button>
                 ))}
               </div>
-            ) : (
-              <div class="center-state">
-                <Icon name="filter-line" size={28} />
-                <h3>{t.timeseriesNoMatches}</h3>
-              </div>
-            )}
 
-            <footer class="timeseries-footer">
-              {visible.length} {t.posts}
-              {limited && <p>{t.timeseriesLimited}</p>}
-            </footer>
-          </>
-        )}
-      </div>
-    </PageShell>
+              <TimeseriesAuthors authors={authors} author={author} setAuthor={setAuthor} />
+
+              <div class="timeseries-sort">
+                <label class="timeseries-filter-label" for="timeseries-sort">
+                  {t.timeseriesSort}
+                </label>
+                <select
+                  id="timeseries-sort"
+                  class="timeseries-select"
+                  value={sort}
+                  onChange={(e) =>
+                    setSort((e.currentTarget as HTMLSelectElement).value as TimeseriesSort)
+                  }
+                >
+                  <option value="recent">{t.timeseriesSortRecent}</option>
+                  <option value="engagement">{t.timeseriesSortEngagement}</option>
+                  <option value="replies">{t.timeseriesSortReplies}</option>
+                  <option value="favourites">{t.timeseriesSortFavourites}</option>
+                  <option value="boosts">{t.timeseriesSortBoosts}</option>
+                  <option value="quotes">{t.timeseriesSortQuotes}</option>
+                </select>
+              </div>
+
+              {visible.length ? (
+                <div class="timeseries-list">
+                  {visible.map((item) => (
+                    <TimeseriesRow
+                      key={item.key}
+                      item={item}
+                      selected={peekKey === item.key}
+                      onOpenPeek={() => openPeek(item.key)}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div class="center-state">
+                  <Icon name="filter-line" size={28} />
+                  <h3>{t.timeseriesNoMatches}</h3>
+                </div>
+              )}
+
+              <footer class="timeseries-footer">
+                {visible.length} {t.posts}
+                {limited && <p>{t.timeseriesLimited}</p>}
+              </footer>
+            </>
+          )}
+        </div>
+      </PageShell>
+      {peekItem && <TimeseriesPeek item={peekItem} onClose={closePeek} />}
+    </>
   );
 }
 
@@ -540,17 +606,52 @@ function TimeseriesStats({ target }: { target: Status }): JSX.Element {
   );
 }
 
-function TimeseriesRow({
+function TimeseriesPeek({
   item,
-  instance,
+  onClose,
 }: {
   item: TimeseriesItem;
-  instance: string;
+  onClose: () => void;
+}): JSX.Element | null {
+  const targetKey = statusKey(item.target);
+  const live = useStatus(targetKey);
+  if (!live) return null;
+  const source = sourceInstanceFor(targetKey, live);
+  return (
+    <Sheet
+      title={t.thread}
+      onClose={onClose}
+      class="timeseries-peek"
+      flush
+      footer={
+        <button
+          type="button"
+          class="btn ghost"
+          onClick={() => navigate(hrefFor.status(live.id, source))}
+        >
+          <Icon name="external-link-line" size={16} />
+          {t.openThread}
+        </button>
+      }
+    >
+      <StatusCard statusKey={targetKey} />
+    </Sheet>
+  );
+}
+
+function TimeseriesRow({
+  item,
+  selected,
+  onOpenPeek,
+}: {
+  item: TimeseriesItem;
+  selected: boolean;
+  onOpenPeek: () => void;
 }): JSX.Element {
-  const target = item.target;
+  const outer = useStatus(item.key) ?? item.status;
+  const targetKey = statusKey(item.target);
+  const target = useStatus(targetKey) ?? item.target;
   const author = target.account;
-  const href = hrefFor.status(target.id, instance);
-  const open = (): void => navigate(href);
   const media = target.mediaAttachments.filter(
     (attachment) => attachment.type === "image" || attachment.type === "gifv",
   );
@@ -558,30 +659,31 @@ function TimeseriesRow({
 
   return (
     <article
-      class={`timeseries-row category-${item.category}`}
+      class={`timeseries-row category-${item.category} ${selected ? "is-peek" : ""}`}
       data-focusable
+      data-peek-key={item.key}
       tabIndex={0}
       onClick={(e) => {
         const el = e.target as HTMLElement;
         if (el.closest("a, button")) return;
         const selection = window.getSelection();
         if (selection && !selection.isCollapsed && selection.toString().trim()) return;
-        open();
+        onOpenPeek();
       }}
       onKeyDown={(e) => {
         if (e.key !== "Enter") return;
         if ((e.target as HTMLElement).closest("a, button")) return;
         e.preventDefault();
         e.stopPropagation();
-        open();
+        onOpenPeek();
       }}
     >
       {item.category === "boost" && (
         <div class="timeseries-boost">
           <Icon name="repeat-line" size={14} />
           <EmojiText
-            text={item.status.account.displayName || item.status.account.username}
-            emojis={item.status.account.emojis}
+            text={outer.account.displayName || outer.account.username}
+            emojis={outer.account.emojis}
           />
           <span class="muted">{t.boosted}</span>
         </div>
@@ -608,10 +710,10 @@ function TimeseriesRow({
             )}
             <time
               class="timeseries-time"
-              dateTime={item.status.createdAt}
-              title={fullDate(item.status.createdAt)}
+              dateTime={outer.createdAt}
+              title={fullDate(outer.createdAt)}
             >
-              {timeAgo(item.status.createdAt)}
+              {timeAgo(outer.createdAt)}
             </time>
           </div>
 
@@ -634,6 +736,7 @@ function TimeseriesRow({
           )}
 
           <TimeseriesStats target={target} />
+          <TimeseriesQuickActions target={target} targetKey={targetKey} />
         </div>
       </div>
     </article>

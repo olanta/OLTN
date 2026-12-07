@@ -821,6 +821,7 @@ const pt: Record<TKey, string> = {
   pinnedShortcuts: "Atalhos fixados",
   nextPrev: "Próximo / anterior",
   openPost: "Abrir post",
+  openThread: "Abrir thread completa",
   thisHelp: "Esta ajuda",
   closePanels: "Fechar painéis",
 } as const;
