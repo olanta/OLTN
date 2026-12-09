@@ -4,7 +4,7 @@ import { t } from "../../i18n/pt-BR";
 import { GroupedNotificationsFeed } from "./GroupedNotificationsFeed";
 import { NotificationsFeed } from "./NotificationsFeed";
 
-/** Notifications column with the same All/Grouped switch as the page. */
+/** Notifications column defaults to Grouped; All is opt-in, like the page. */
 export function NotificationsColumn({
   instance,
   refreshKey,
@@ -12,19 +12,10 @@ export function NotificationsColumn({
   instance: string;
   refreshKey?: number;
 }): JSX.Element {
-  const [grouped, setGrouped] = useState(false);
+  const [grouped, setGrouped] = useState(true);
   return (
     <div class="notifications-column">
       <div class="subtabs" role="tablist" aria-label={t.notifications}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!grouped}
-          class={`subtab ${grouped ? "" : "active"}`}
-          onClick={() => setGrouped(false)}
-        >
-          {t.all}
-        </button>
         <button
           type="button"
           role="tab"
@@ -33,6 +24,15 @@ export function NotificationsColumn({
           onClick={() => setGrouped(true)}
         >
           {t.notificationsGrouped}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!grouped}
+          class={`subtab ${grouped ? "" : "active"}`}
+          onClick={() => setGrouped(false)}
+        >
+          {t.all}
         </button>
       </div>
       {grouped ? (

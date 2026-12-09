@@ -18,9 +18,9 @@ export function NotificationsPage({
     mode ??
     (route.path === "/mentions"
       ? "mentions"
-      : route.path === "/notifications/grouped"
-        ? "grouped"
-        : "all");
+      : route.path === "/notifications/all"
+        ? "all"
+        : "grouped");
 
   if (!account) {
     return (
@@ -41,17 +41,17 @@ export function NotificationsPage({
       <div class="subtabs">
         <button
           type="button"
-          class={`subtab ${active === "all" ? "active" : ""}`}
+          class={`subtab ${active === "grouped" ? "active" : ""}`}
           onClick={() => navigate("/notifications")}
         >
-          {t.all}
+          {t.notificationsGrouped}
         </button>
         <button
           type="button"
-          class={`subtab ${active === "grouped" ? "active" : ""}`}
-          onClick={() => navigate("/notifications/grouped")}
+          class={`subtab ${active === "all" ? "active" : ""}`}
+          onClick={() => navigate("/notifications/all")}
         >
-          {t.notificationsGrouped}
+          {t.all}
         </button>
         <button
           type="button"
