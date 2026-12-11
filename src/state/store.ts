@@ -242,8 +242,3 @@ export function pushNotification(notification: Notification): void {
     store.dmUnread = true;
   }
 }
-
-/** Clears the private-message dot after the user opens Messages. */
-export function clearDirectMessageUnread(): void {
-  store.dmUnread = false;
-}

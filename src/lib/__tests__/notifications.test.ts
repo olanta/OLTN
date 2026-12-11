@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Notification } from "../../api/types";
 import {
   bumpFeedRevision,
-  clearDirectMessageUnread,
   clearHomeQueue,
   pushHomeQueue,
   pushNotification,
@@ -77,15 +76,11 @@ describe("direct message unread state", () => {
     expect(store.dmUnread).toBe(true);
   });
 
-  it("ignores public mentions and clears when messages are opened", () => {
+  it("ignores public mentions", () => {
     pushNotification({
       ...notif("mention-1", "mention"),
       status: { visibility: "public" },
     } as unknown as Notification);
-    expect(store.dmUnread).toBe(false);
-
-    store.dmUnread = true;
-    clearDirectMessageUnread();
     expect(store.dmUnread).toBe(false);
   });
 });

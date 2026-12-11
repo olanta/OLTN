@@ -422,6 +422,21 @@ export function updateCurrentAccountMeta(
   saveAccounts();
 }
 
+/** Reconciles the private-message dot with the server's unread conversations. */
+export async function refreshDirectMessageUnread(): Promise<void> {
+  const account = currentAccount();
+  if (!account) return;
+  try {
+    const conversations = await getRest(
+      account.instance,
+      account.accessToken,
+    ).v1.conversations.list({ limit: 40 });
+    store.dmUnread = conversations.some((conversation) => conversation.unread);
+  } catch (err) {
+    console.warn("[oltn] unread conversations check failed", err);
+  }
+}
+
 export async function signIn(account: AccountMeta): Promise<void> {
   store.auth = "loading";
   store.currentAccountId = account.id;
@@ -441,19 +456,7 @@ export async function signIn(account: AccountMeta): Promise<void> {
     store.instance = instance;
     store.auth = "authenticated";
     void runCleanupBatch(account, true);
-    void (async () => {
-      try {
-        const conversations = await client.v1.conversations.list({ limit: 40 });
-        if (
-          conversations.some((conversation) => conversation.unread) &&
-          parseHash().path !== "/messages"
-        ) {
-          store.dmUnread = true;
-        }
-      } catch (err) {
-        console.warn("[oltn] unread conversations check failed", err);
-      }
-    })();
+    void refreshDirectMessageUnread();
     if (store.settings.autoStream) {
       connectStream(account, instance.streamingApi ?? null);
     } else {

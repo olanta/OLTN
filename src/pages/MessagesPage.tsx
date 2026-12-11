@@ -3,13 +3,14 @@ import { useEffect } from "preact/hooks";
 import { t } from "../i18n/pt-BR";
 import { PageShell } from "../components/ui/PageShell";
 import { ConversationsFeed } from "../components/feed/ConversationsFeed";
-import { clearDirectMessageUnread, currentAccount } from "../state/store";
+import { refreshDirectMessageUnread } from "../state/boot";
+import { currentAccount } from "../state/store";
 
 export function MessagesPage(): JSX.Element {
   const account = currentAccount();
 
   useEffect(() => {
-    clearDirectMessageUnread();
+    void refreshDirectMessageUnread();
   }, []);
 
   return (

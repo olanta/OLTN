@@ -6,7 +6,8 @@ import { userMessageForError } from "../../lib/errors";
 import { htmlToPlainText, timeAgo } from "../../lib/format";
 import { clientFor } from "../../lib/identity";
 import { navigate } from "../../lib/router";
-import { clearDirectMessageUnread, currentAccount, putStatuses, store } from "../../state/store";
+import { refreshDirectMessageUnread } from "../../state/boot";
+import { currentAccount, putStatuses, store } from "../../state/store";
 import { usePagedFeed } from "../../state/hooks";
 import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
@@ -49,13 +50,15 @@ export function ConversationsFeed({
 
   const open = (conversation: Conversation): void => {
     if (!account) return;
-    clearDirectMessageUnread();
     if (conversation.unread) {
+      feed.patch(conversation.id, { unread: false } as Partial<Conversation>);
       void clientFor(account.instance)
         .client.v1.conversations.$select(conversation.id)
         .read()
+        .then(() => refreshDirectMessageUnread())
         .catch((err) => console.warn("[oltn] mark read failed", err));
-      feed.patch(conversation.id, { unread: false } as Partial<Conversation>);
+    } else {
+      void refreshDirectMessageUnread();
     }
     const status = conversation.lastStatus;
     if (status) {
