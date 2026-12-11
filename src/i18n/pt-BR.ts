@@ -76,6 +76,7 @@ const pt: Record<TKey, string> = {
   messages: "Mensagens",
   emptyMessages: "Nenhuma mensagem privada ainda.",
   unread: "não lida",
+  unreadMessages: "Mensagens não lidas",
   translate: "Traduzir",
   translated: "Traduzido",
   showOriginal: "Ver original",

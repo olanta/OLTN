@@ -1545,6 +1545,24 @@ textarea.field {
   place-items: center;
   flex: none;
 }
+.rail-icon-wrap,
+.menu-icon-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.nav-dot {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--surface-1);
+  transform: translate(30%, -25%);
+}
 
 .social-nav-icon .badge {
   position: absolute;

@@ -6,7 +6,7 @@ import { userMessageForError } from "../../lib/errors";
 import { htmlToPlainText, timeAgo } from "../../lib/format";
 import { clientFor } from "../../lib/identity";
 import { navigate } from "../../lib/router";
-import { currentAccount, putStatuses, store } from "../../state/store";
+import { clearDirectMessageUnread, currentAccount, putStatuses, store } from "../../state/store";
 import { usePagedFeed } from "../../state/hooks";
 import { Avatar } from "../ui/Avatar";
 import { Icon } from "../ui/Icon";
@@ -49,6 +49,7 @@ export function ConversationsFeed({
 
   const open = (conversation: Conversation): void => {
     if (!account) return;
+    clearDirectMessageUnread();
     if (conversation.unread) {
       void clientFor(account.instance)
         .client.v1.conversations.$select(conversation.id)

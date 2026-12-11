@@ -77,6 +77,7 @@ const NAV_ITEMS: {
   iconActive: string;
   labelKey: TKey;
   badge?: boolean;
+  dm?: boolean;
   column?: ShortcutType;
   popup?: "search";
   action?: "help";
@@ -127,6 +128,7 @@ const NAV_ITEMS: {
     icon: "mail-line",
     iconActive: "mail-line",
     labelKey: "messages",
+    dm: true,
     column: "direct",
   },
   {
@@ -347,7 +349,7 @@ function Rail(): JSX.Element | null {
   const me = state.me;
   const account = currentAccount();
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const shortcuts = useSnapshot(store).shortcuts;
+  const shortcuts = state.shortcuts;
   const railShortcuts = shortcuts.filter((s) => !NAV_COLUMN_TYPES.has(s.type));
   const mode = routeMode(
     route.path,
@@ -493,6 +495,9 @@ function Rail(): JSX.Element | null {
                   {item.badge && state.notifBadge > 0 && (
                     <span class="badge">{state.notifBadge > 99 ? "99+" : state.notifBadge}</span>
                   )}
+                  {item.dm && state.dmUnread && (
+                    <span class="nav-dot" role="img" aria-label={t.unreadMessages} />
+                  )}
                 </span>
                 <span>{t[item.labelKey]}</span>
               </Link>
@@ -525,7 +530,12 @@ function Rail(): JSX.Element | null {
                   }
                 }}
               >
-                <Icon name={iconForShortcut(shortcut)} size={20} />
+                <span class="rail-icon-wrap">
+                  <Icon name={iconForShortcut(shortcut)} size={20} />
+                  {shortcut.type === "direct" && state.dmUnread && (
+                    <span class="nav-dot" role="img" aria-label={t.unreadMessages} />
+                  )}
+                </span>
                 <span>{shortcutLabel(shortcut)}</span>
               </Link>
             ))}
@@ -637,7 +647,8 @@ function TabBar(): JSX.Element {
 
 /** Mobile-only sheet with the pinned shortcuts and the remaining nav links. */
 function MoreMenu({ onClose }: { onClose: () => void }): JSX.Element {
-  const shortcuts = useSnapshot(store).shortcuts;
+  const state = useSnapshot(store);
+  const shortcuts = state.shortcuts;
   const pinned = shortcuts.filter(
     (shortcut) => shortcut.type !== "home" && shortcut.type !== "notifications",
   );
@@ -695,7 +706,12 @@ function MoreMenu({ onClose }: { onClose: () => void }): JSX.Element {
             </button>
           ) : (
             <Link key={item.id} href={item.href} class="menu-row" onClick={onClose}>
-              <Icon name={item.icon} size={18} />
+              <span class="menu-icon-wrap">
+                <Icon name={item.icon} size={18} />
+                {item.dm && state.dmUnread && (
+                  <span class="nav-dot" role="img" aria-label={t.unreadMessages} />
+                )}
+              </span>
               <span>{t[item.labelKey]}</span>
             </Link>
           ),

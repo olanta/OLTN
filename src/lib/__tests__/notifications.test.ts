@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Notification } from "../../api/types";
 import {
   bumpFeedRevision,
+  clearDirectMessageUnread,
   clearHomeQueue,
   pushHomeQueue,
   pushNotification,
@@ -16,6 +17,7 @@ describe("pushNotification", () => {
   beforeEach(() => {
     store.notifQueue = [];
     store.notifBadge = 0;
+    store.dmUnread = false;
   });
 
   it("queues the notification and increments the badge", () => {
@@ -57,5 +59,33 @@ describe("feed refresh scopes", () => {
     pushHomeQueue("b");
     clearHomeQueue();
     expect(store.homeQueue).toEqual([]);
+  });
+});
+
+describe("direct message unread state", () => {
+  beforeEach(() => {
+    store.notifQueue = [];
+    store.notifBadge = 0;
+    store.dmUnread = false;
+  });
+
+  it("flags a direct mention notification", () => {
+    pushNotification({
+      ...notif("dm-1", "mention"),
+      status: { visibility: "direct" },
+    } as unknown as Notification);
+    expect(store.dmUnread).toBe(true);
+  });
+
+  it("ignores public mentions and clears when messages are opened", () => {
+    pushNotification({
+      ...notif("mention-1", "mention"),
+      status: { visibility: "public" },
+    } as unknown as Notification);
+    expect(store.dmUnread).toBe(false);
+
+    store.dmUnread = true;
+    clearDirectMessageUnread();
+    expect(store.dmUnread).toBe(false);
   });
 });

@@ -63,6 +63,8 @@ export interface AppState {
   shortcuts: Shortcut[];
   stream: StreamState;
   notifBadge: number;
+  /** A private message arrived and has not been opened yet. */
+  dmUnread: boolean;
   homeQueue: string[];
   notifQueue: Notification[];
   statuses: Record<string, Status>;
@@ -118,6 +120,7 @@ export const store = proxy<AppState>({
   shortcuts: [],
   stream: "off",
   notifBadge: 0,
+  dmUnread: false,
   homeQueue: [],
   notifQueue: [],
   statuses: {},
@@ -235,4 +238,12 @@ export function pushNotification(notification: Notification): void {
   if (store.notifQueue.some((n) => n.id === notification.id)) return;
   store.notifQueue = [notification, ...store.notifQueue].slice(0, 40);
   store.notifBadge += 1;
+  if (notification.type === "mention" && notification.status?.visibility === "direct") {
+    store.dmUnread = true;
+  }
+}
+
+/** Clears the private-message dot after the user opens Messages. */
+export function clearDirectMessageUnread(): void {
+  store.dmUnread = false;
 }

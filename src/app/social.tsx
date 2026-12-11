@@ -24,7 +24,14 @@ export function SocialNav(): JSX.Element {
     me && account ? `/${encodeURIComponent(account.instance)}/a/${me.id}` : "/login";
   const active = (href: string): boolean =>
     href === "/" ? route.path === "/" : route.path === href || route.path.startsWith(`${href}/`);
-  const links: { href: string; icon: string; label: string; badge?: number; search?: boolean }[] = [
+  const links: {
+    href: string;
+    icon: string;
+    label: string;
+    badge?: number;
+    dot?: boolean;
+    search?: boolean;
+  }[] = [
     { href: "/", icon: "home-3-line", label: t.home },
     { href: "/timeseries", icon: "history-line", label: t.timeseries },
     { href: "/search", icon: "search-2-line", label: t.search, search: true },
@@ -34,7 +41,7 @@ export function SocialNav(): JSX.Element {
       label: t.notifications,
       badge: state.notifBadge,
     },
-    { href: "/messages", icon: "mail-line", label: t.messages },
+    { href: "/messages", icon: "mail-line", label: t.messages, dot: true },
     { href: "/l", icon: "list-check-line", label: t.lists },
     { href: "/b", icon: "bookmark-line", label: t.bookmarks },
     { href: "/trending", icon: "trending-up-line", label: t.trending },
@@ -67,6 +74,9 @@ export function SocialNav(): JSX.Element {
             <span class="social-nav-icon">
               <Icon name={item.icon} size={22} />
               {!!item.badge && <span class="badge">{item.badge > 99 ? "99+" : item.badge}</span>}
+              {item.dot && state.dmUnread && (
+                <span class="nav-dot" role="img" aria-label={t.unreadMessages} />
+              )}
             </span>
             <span class="social-nav-label">{item.label}</span>
           </Link>

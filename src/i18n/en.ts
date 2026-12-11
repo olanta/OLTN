@@ -74,6 +74,7 @@ export const en = {
   messages: "Messages",
   emptyMessages: "No private messages yet.",
   unread: "unread",
+  unreadMessages: "Unread messages",
   translate: "Translate",
   translated: "Translated",
   showOriginal: "Show original",

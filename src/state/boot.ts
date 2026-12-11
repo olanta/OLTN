@@ -428,6 +428,7 @@ export async function signIn(account: AccountMeta): Promise<void> {
   store.homeQueue = [];
   store.notifQueue = [];
   store.notifBadge = 0;
+  store.dmUnread = false;
   saveCurrentAccountId();
   resolveShortcuts();
   try {
@@ -440,6 +441,19 @@ export async function signIn(account: AccountMeta): Promise<void> {
     store.instance = instance;
     store.auth = "authenticated";
     void runCleanupBatch(account, true);
+    void (async () => {
+      try {
+        const conversations = await client.v1.conversations.list({ limit: 40 });
+        if (
+          conversations.some((conversation) => conversation.unread) &&
+          parseHash().path !== "/messages"
+        ) {
+          store.dmUnread = true;
+        }
+      } catch (err) {
+        console.warn("[oltn] unread conversations check failed", err);
+      }
+    })();
     if (store.settings.autoStream) {
       connectStream(account, instance.streamingApi ?? null);
     } else {
@@ -472,6 +486,7 @@ export async function signOut(): Promise<void> {
   store.homeQueue = [];
   store.notifQueue = [];
   store.notifBadge = 0;
+  store.dmUnread = false;
   if (account) {
     void revokeToken({
       instance: account.instance,
